@@ -303,7 +303,7 @@ class DeviceTokens:
     users file, which no server writes:
 
         {"tokens": [{"id": "<8 hex>", "user": "alex", "device": "laptop",
-                     "services": ["xrnloops", "xrnrule"], "sha256": "<SHA-256 of the secret, hex>",
+                     "services": ["xrnloop", "xrnrule"], "sha256": "<SHA-256 of the secret, hex>",
                      "created": <unix seconds>}]}
 
     Only the secret's SHA-256 is kept, so a copy of the file signs no one in; the secret is 32
@@ -675,7 +675,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def login(self):
         # Ten wrong passwords from one address in 15 minutes lock it out until they age out, as
-        # xrnloops-sync and xrnrule-sync do: the delay alone still let a guesser try ~1800 an hour.
+        # xrnloop-sync and xrnrule-sync do: the delay alone still let a guesser try ~1800 an hour.
         # A login holds a place in the count while it is checked (reserve_attempt). Turned away
         # unchecked, it guessed nothing, so its 429 isn't held.
         addr = client_address(self)
