@@ -931,7 +931,7 @@ try {
     const bearer = (token, addr, base = URL_) =>
       fetch(`${base}/state`, { headers: { Authorization: `Bearer ${token}`, "X-Forwarded-For": addr } });
     const here = made(["xrntube"]);
-    const other = made(["xrnwal", "xrnloops"]);
+    const other = made(["xrnwal", "xrnloop"]);
     tokensFile(dir, here, other);
 
     const byToken = await bearer(here.token, "198.18.6.1");
