@@ -107,6 +107,47 @@ same(
   "oEmbed author_url naming a UC id"
 );
 
+// ---- a channel's own page, as the lookup reads it ----
+// The lookup (sub counts and the other identity) reads the handle off the
+// channel's header, where YouTube spells it out ("@대평이", measured live
+// on 2026-12-02), and off the page's vanity URL, where it is encoded. It took
+// [A-Za-z0-9._-] only, so for such a channel it found no handle at all: one
+// blocked by its UC id (a BlockTube import, a right-click on a /channel/ link)
+// never learned its @handle, never matched a tile or a page that links it,
+// and after three tries was offered for deleting as "only one ID found".
+{
+  const region = bg.slice(
+    bg.indexOf("// ---------- scrape a channel's public page"),
+    bg.indexOf("// Which channel does this video belong to?")
+  );
+  const { parseChannelHtml, verifyChannelInfo } = new Function(
+    "self",
+    region + "\nreturn { parseChannelHtml, verifyChannelInfo };"
+  )(sandbox);
+  const UCID = "UCua-PoEDpV3pN8CZhRCZJuw";
+  const page = (handleRow, vanity) =>
+    `<link rel="canonical" href="https://www.youtube.com/channel/${UCID}">` +
+    `"pageHeaderRenderer":{"pageTitle":"Made Up","content":{"pageHeaderViewModel":{"metadata":{"contentMetadataViewModel":{` +
+    `"metadataRows":[${handleRow ? `{"metadataParts":[{"text":{"content":"${handleRow}"}}]},` : ""}` +
+    `{"metadataParts":[{"text":{"content":"875K subscribers"}},{"text":{"content":"1.2K videos"}}]}],"delimiter":"•"}}}}}` +
+    (vanity ? `"channelMetadataRenderer":{"externalId":"${UCID}","vanityChannelUrl":"http://www.youtube.com/${vanity}"}` : "");
+  for (const [what, html, want] of [
+    ["a header that spells @café out", page("@café", "@caf%C3%A9"), CAFE],
+    ["a header in Hangul", page("@대평이", "@%EB%8C%80%ED%8F%89%EC%9D%B4"), "@%EB%8C%80%ED%8F%89%EC%9D%B4"],
+    ["a vanity URL alone, encoded", page(null, "@%EB%8C%80%ED%8F%89%EC%9D%B4"), "@%EB%8C%80%ED%8F%89%EC%9D%B4"],
+    ["a header with a middle dot", page("@abc·def", null), "@abc%C2%B7def"],
+    ["a plain handle, as before", page("@mkbhd", "@mkbhd"), "@mkbhd"]
+  ]) {
+    const info = parseChannelHtml(html);
+    same(info.handle, want, `lookup of ${what}`);
+    if (info.ucid !== UCID) fail(`lookup of ${what}: UC id ${info.ucid}`);
+  }
+  const asked = verifyChannelInfo("@caf%c3%a9", parseChannelHtml(page("@café", "@caf%C3%A9")));
+  asked.handle === CAFE && asked.ucid === UCID
+    ? ok("a lookup asked for by a lower-cased encoded key keeps what it found")
+    : fail("verifyChannelInfo dropped a matching non-ASCII handle: " + JSON.stringify(asked));
+}
+
 // ---- typed or pasted into the options page ----
 const options = read("options/options.js");
 const extractChannelKey = new Function(
