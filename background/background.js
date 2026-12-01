@@ -797,13 +797,19 @@ function parseChannelHtml(html) {
   // "canonicalBaseUrl" is LAST because it is not unique to this page: every
   // video/shelf item in the response carries its own, so on a page whose first
   // shelf item is someone else's video it names the WRONG channel.
-  const headHandle = head.match(/"content":"(@[A-Za-z0-9._-]+)"/);
+  //
+  // A handle is read whole, up to the quote: the header spells letters
+  // outside ASCII out ("@café"), the URLs encode them ("/@caf%C3%A9"), and
+  // asciiUrlText() puts either in the encoded form every key has. Read as
+  // [A-Za-z0-9._-] only, such a handle matched nowhere, and a channel blocked
+  // by its UC id never learned it.
+  const headHandle = head.match(/"content":"(@[^"\\\s/?#]+)"/);
   const handleM =
     headHandle ||
-    html.match(/"vanityChannelUrl":"https?:\/\/[^"]*\/(@[A-Za-z0-9._-]+)"/i) ||
-    html.match(/<link[^>]+rel="canonical"[^>]+href="https:\/\/www\.youtube\.com\/(@[A-Za-z0-9._-]+)"/i) ||
-    html.match(/"canonicalBaseUrl":"\/(@[A-Za-z0-9._-]+)"/i);
-  const handle = handleM ? handleM[1] : null;
+    html.match(/"vanityChannelUrl":"https?:\/\/[^"]*\/(@[^"\\\s/?#]+)"/i) ||
+    html.match(/<link[^>]+rel="canonical"[^>]+href="https:\/\/www\.youtube\.com\/(@[^"\s/?#]+)"/i) ||
+    html.match(/"canonicalBaseUrl":"\/(@[^"\\\s/?#]+)"/i);
+  const handle = handleM ? self.XrnTube.asciiUrlText(handleM[1]) || null : null;
 
   const nameM =
     head.match(/"pageTitle":"((?:[^"\\]|\\.)*)"/) ||
