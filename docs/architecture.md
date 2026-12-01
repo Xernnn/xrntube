@@ -515,7 +515,9 @@ and does four jobs of its own:
    re-checking the page's actual rendered channel(s) — via
    `findScopeForCurrentPage()` (scoped to e.g.
    `ytd-watch-metadata`/`ytd-playlist-header-renderer` so it never picks
-   up unrelated channels from elsewhere on the page) and `channelBlocks()`
+   up unrelated channels from elsewhere on the page), narrowed on a watch
+   page to the owner byline (`OWNER_BYLINE_SEL`) plus the uploader's own
+   creator card (`CREATOR_CARD_SEL`), never the description, and `channelBlocks()`
    (which knows about whitelist exceptions) — redirecting to
    `SAFE_LANDING_URL` (Subscriptions) if blocked. `yt-navigate-start` is
    also intercepted for an earlier bounce on exact video-ID matches and on
@@ -751,15 +753,20 @@ content script for `GET_PAGE_TARGET` (current video + the channels found
 in scope) and renders both block-mode buttons per channel (see [Channel
 block modes](blocking-rules.md)), same as the ⋮ menu rows. It renders **one row per
 returned channel**, which is why `getCurrentPageTarget(withAliases)` splits:
-the nav guard passes `true` and wants every identity format it can find (more
-chances to match however an entry is keyed), the popup passes nothing and
-wants one row per real channel. Without that split a watch page returned both
-`@handle` and `UC…` for the *same* channel and the popup offered to block it
-twice — the byline holds only `/@handle`, but the **description** carries
-`/channel/UC…/videos` and `/about` links, so collecting from the whole
-metadata swept up the other format. The popup path therefore narrows to
-`OWNER_BYLINE_SEL` first; collaborators are all in that byline, so genuine
-multi-channel videos still get a row each. `popup-test` guards it.
+the nav guard passes `true` and wants every identity format of the uploader
+it can find (more chances to match however an entry is keyed), the popup
+passes nothing and wants one row per real channel. Both read the owner byline
+(`OWNER_BYLINE_SEL`) and never the rest of `ytd-watch-metadata`, whose
+**description** links every channel it mentions: read whole, a video by
+someone never blocked bounced as soon as its description (or its "...more")
+showed a blocked channel, and the popup offered the description's channels
+as rows (measured live on a MrBeast upload, 2 Dec 2026; `watchscope-test`).
+The byline holds only `/@handle`; the uploader's creator card under the
+description (`CREATOR_CARD_SEL`, its Videos / About buttons) carries
+`/channel/UC…/videos`, the other format, so the guard adds that card and the
+popup doesn't — with it the popup offered to block the same channel twice.
+Collaborators are all in the byline, so genuine multi-channel videos still
+get a row each. `popup-test` guards the popup's half.
 
 On **m.youtube.com** (a phone browser) the owner is the icon link in
 `ytm-slim-video-action-bar-renderer` and the scope is
