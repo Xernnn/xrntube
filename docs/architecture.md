@@ -10,11 +10,19 @@ must be loaded via `<script>`/`importScripts` before any file that uses
 (MAIN) world with no `chrome.*` at all, and talks to content.js over
 `window.postMessage` — see its section below.
 
-The background context is one MV3 service worker, `background.js`, which
-pulls in the other two plain scripts with
-`importScripts("../shared/constants.js", "./server-sync.js")`. (Firefox, with
-its separate `background.scripts` path, is no longer supported: the extension
-targets Chromium browsers — Chrome on the desktop, Quetta on the phone.)
+The background context is `background.js`, run two ways from one manifest.
+Chromium (Chrome, Quetta on the phone) runs it as an MV3 service worker
+(`background.service_worker`), and it pulls in the other two plain scripts
+with `importScripts("../shared/constants.js", "./server-sync.js")`. Firefox
+and Zen (140 or newer) run it as an event page (`background.scripts`), which
+lists those two files before it and has no `importScripts`; the guard at the
+top of `background.js` skips the call there. What differs between the two at
+run time: Firefox has no `runtime.requestUpdateCheck()` and the `.xpi` has
+no update address (it updates only when a newer one is installed by hand, so
+**Check now** answers "No update address"; a temporary add-on reloads from
+its folder like an unpacked one), no service-worker `install` event, and it
+may withhold the YouTube host permission, which the popup asks for again
+(**Allow on YouTube**).
 
 ## `background/background.js`
 
