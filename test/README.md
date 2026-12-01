@@ -65,7 +65,8 @@ Six files don't follow that shape, and all six **run offline**:
   synthetic page, so the real content.js scrubs it as it would YouTube. Real
   tag names are safe there for the same reason as in `tilescope` — no YouTube
   code is on the page to upgrade them. `datatools-test` uses the same trick
-  for the background's channel lookups (section 8b).
+  for the background's channel lookups (section 8b), and `watchscope-test`
+  for a watch page whose description mentions blocked channels.
 
 Lifting the function out of the shipped file, rather than copying it, is what
 stops these drifting: rename or reshape the original and the test throws
@@ -141,6 +142,7 @@ personal data, and gitignored).
 | `endscreen-test`, `layout2-test`, `player-fit-test` | modern `.ytp-fullscreen-grid` neutralised; no horizontal overflow 1200–2560px; player + title above the fold |
 | `extras-test`, `ux-test` | always-on scrubs; 6 page tabs, page memory, mass-clear through the confirmation dialog + tombstones |
 | `subs-ui-test` | options page: subs↓ default sort, "Show all" growing past the 300-row cap, the "No sub count" filter, auto-fetch on open, and no re-fetch of a count already recorded by the current `SUBS_SCRAPE_VERSION` |
+| `watchscope-test` | whose video the nav guard reads, **offline** (a synthetic watch page shaped like the live one): a video whose description links blocked channels, by `@handle` and by UC id, stays put (it bounced to Subscriptions), a video-only block of one too, and the popup offers the uploader alone; a blocked uploader still bounces, and so does one blocked by its UC id alone, read off its creator card under the description |
 | `popup-test` | popup counters + its off-YouTube state + "Manage blocklist" (it also has Unblock for what's already blocked and "Backup & import"); and the contract its buttons rest on — `GET_PAGE_TARGET` returns one row per real channel, never the same channel under both identity formats (the `withAliases` split); opened as a tab of its own (as a phone browser does), it finds the YouTube page behind it |
 | `tilemenu-test` | xrntube's rows in YouTube's ⋮ menu on the desktop: no button of ours on any tile; search's dropdown (`ytd-menu-popup-renderer`) gets one set of rows, all inside the popup and on screen (it refit around them), as tall as YouTube's own; closing the menu removes them; a related-column lockup's ⋮ offers its channel, read from YouTube's JSON (the DOM names none); the watch page's own "…" menu, opened in the same reused dropdown, has none of our rows; picking Block channel blocks, removes the tile, closes the menu, and its Undo unblocks |
 | `bulkactions-test` | the bulk-select bar end to end: Hide / Video-only / Never-block / Delete across a selection (the last two through `#modal-confirm`), and that a bulk Delete is ONE undo record that restores the whole selection |

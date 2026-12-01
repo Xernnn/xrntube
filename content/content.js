@@ -3354,6 +3354,10 @@
   // without the description's links to the same channel's other URL form.
   // m.youtube.com's is the owner icon in the action bar under the player.
   const OWNER_BYLINE_SEL = "#owner, ytd-video-owner-renderer, ytm-slim-owner-renderer, ytm-slim-video-action-bar-renderer";
+  // The uploader's own card under the description: its name, and Videos /
+  // About buttons that link its /channel/UC… form. The one place below the
+  // byline that names the uploader and nobody else.
+  const CREATOR_CARD_SEL = "ytd-video-description-infocards-section-renderer, ytm-video-description-infocards-section-renderer";
   function findScopeForCurrentPage() {
     // The currently-visible Shorts player wins outright: several
     // ytd-reel-video-renderer elements are mounted at once for the vertical
@@ -3499,20 +3503,31 @@
     }
 
     const scope = findScopeForCurrentPage();
-    // For the block CHECK, collect from the whole scope: the more identity
-    // formats we see, the more likely one matches however the entry is keyed.
-    // For the POPUP, narrow to the owner byline first — confirmed live that a
-    // watch page's wider metadata also carries /channel/UC… links from the
-    // *description*, which are the same channel in its other format. Harmless
-    // for the check, but the popup renders one button per entry and would
-    // offer to block the same channel twice. The byline still lists every
-    // collaborator, so genuine multi-channel videos keep a row each.
-    let collectFrom = scope;
-    if (!withAliases && scope && scope.querySelector) {
+    // Whose video it is comes from the owner byline, which lists the uploader
+    // and every collaborator, and nothing else. The rest of the scope is not
+    // theirs to read: a watch page's ytd-watch-metadata also holds the
+    // description, which links every channel it mentions ("thanks to
+    // @sponsor", a creator's other channels). Read whole, it bounced a video
+    // by someone never blocked as soon as its description, or its "...more",
+    // showed a blocked channel (measured live, 2 Dec 2026), and the popup
+    // offered the description's channels as rows of their own.
+    //
+    // For the block CHECK, the uploader's own creator card is added: it links
+    // the uploader's /channel/UC… form where the byline links the @handle, so
+    // an entry keyed by the other identity still matches. The popup leaves it
+    // out, or it would offer to block the same channel twice.
+    //
+    // A page with no byline that names a channel (another page type, or one
+    // not rendered yet) is read whole, as before.
+    let collectFrom = [scope];
+    if (scope && scope.querySelector) {
       const owner = scope.querySelector(OWNER_BYLINE_SEL);
-      if (owner && owner.querySelector(CHANNEL_LINK_SEL)) collectFrom = owner;
+      if (owner && owner.querySelector(CHANNEL_LINK_SEL)) {
+        collectFrom = [owner];
+        if (withAliases) collectFrom.push(...scope.querySelectorAll(CREATOR_CARD_SEL));
+      }
     }
-    const channels = collectFrom ? Array.from(collectChannels(collectFrom), ([key, name]) => ({ key, name })) : [];
+    const channels = scope ? Array.from(collectChannelsIn(collectFrom), ([key, name]) => ({ key, name })) : [];
 
     return { videoId, videoTitle, channels };
   }
