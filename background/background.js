@@ -19,6 +19,8 @@ const {
   subsAttempted,
   knowsOneIdentity,
   resolveRetryDue,
+  idTriesUsed,
+  RESOLVE_LOOKUP_VERSION,
   cutHandleOf
 } = self.XrnTube;
 
@@ -974,7 +976,10 @@ function foldDuplicateChannels(channels) {
       folded.push(k);
     }
     for (const f of ["handle", "ucid"]) if (!m[f]) delete m[f];
-    if (!knowsOneIdentity(keep, m)) delete m.idTries; // paired up by the fold
+    if (!knowsOneIdentity(keep, m)) {
+      delete m.idTries; // paired up by the fold
+      delete m.idTriesV;
+    }
     m.updated_at = now;
     channels[keep] = m;
   }
@@ -1003,7 +1008,7 @@ async function repairCutHandles() {
     for (const [key, e] of Object.entries(s.channels)) {
       const fix = (cutHandleOf(key, e) || {}).fix;
       if (!fix) continue;
-      const { handle, ucid, subs, subsAt, subsV, gone, idTries, ...kept } = e;
+      const { handle, ucid, subs, subsAt, subsV, gone, idTries, idTriesV, ...kept } = e;
       delete s.channels[key];
       s.tombstones["channel:" + key] = stampAfter(entryStamp(e));
       // Blocked again under the right key already: that entry stands.
@@ -1055,9 +1060,15 @@ async function applyChannelInfo(map) {
       n.name = info.name;
     }
     // Still one identity: count the try, so resolveRetryDue() knows when to
-    // stop asking. Paired up: nothing left to retry.
-    if (knowsOneIdentity(id, n)) n.idTries = (e.idTries || 0) + 1;
-    else delete n.idTries;
+    // stop asking, and which lookup made it (an older one's don't count).
+    // Paired up: nothing left to retry.
+    if (knowsOneIdentity(id, n)) {
+      n.idTries = idTriesUsed(e) + 1;
+      n.idTriesV = RESOLVE_LOOKUP_VERSION;
+    } else {
+      delete n.idTries;
+      delete n.idTriesV;
+    }
     return n;
   };
 
@@ -1542,7 +1553,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               if (channels[id].subsAt && Number(entry.subsV) > 0) channels[id].subsV = Number(entry.subsV);
               // …and so does how often it came back with one identity, or a
               // restore would hand every such channel its retries again.
-              if (channels[id].subsAt && Number(entry.idTries) > 0) channels[id].idTries = Math.floor(Number(entry.idTries));
+              if (channels[id].subsAt && Number(entry.idTries) > 0) {
+                channels[id].idTries = Math.floor(Number(entry.idTries));
+                if (Number(entry.idTriesV) > 0) channels[id].idTriesV = Math.floor(Number(entry.idTriesV));
+              }
               if (entry.handle) channels[id].handle = String(entry.handle);
               if (entry.ucid) channels[id].ucid = String(entry.ucid);
               // A channel the export already knew was gone stays gone — otherwise

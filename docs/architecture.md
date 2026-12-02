@@ -853,7 +853,7 @@ hiding-their-count, and only *gone* is pre-ticked — the others still block,
 and the one-ID group is mostly lookups YouTube was throttling, which
 `resolveRetryDue()` has the page queue again (see
 [subscriber-counts.md](subscriber-counts.md) → "One identity is not a
-result"). The import keeps an entry's `subsAt`/`subsV`/`idTries` even when it
+result"). The import keeps an entry's `subsAt`/`subsV`/`idTries`/`idTriesV` even when it
 carries no `subs` — a lookup has to survive a backup round trip as "tried",
 or it is fetched again and never lands in a group.
 

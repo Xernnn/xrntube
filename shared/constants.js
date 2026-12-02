@@ -181,10 +181,23 @@ self.XrnTube.knowsOneIdentity = function (id, entry) {
 // that really has no handle stops being asked about after that.
 self.XrnTube.RESOLVE_MAX_TRIES = 3;
 self.XrnTube.RESOLVE_RETRY_MS = 3 * 24 * 3600 * 1000;
+// Which generation of the lookup counted an entry's `idTries` (`idTriesV`).
+// Bumped when the lookup starts reading an identity it used to miss: tries
+// the older one made don't count, so a channel that ran out of them against
+// it is looked up again, with a fresh set.
+//   1 — no `idTriesV`.
+//   2 — a handle with letters outside ASCII ("@café", Hangul) is read whole.
+//       Before, such a channel never learned its handle, and after three
+//       tries it stayed "only one ID found" for good.
+self.XrnTube.RESOLVE_LOOKUP_VERSION = 2;
+self.XrnTube.idTriesUsed = function (entry) {
+  if (!entry) return 0;
+  return (Number(entry.idTriesV) || 1) >= self.XrnTube.RESOLVE_LOOKUP_VERSION ? Number(entry.idTries) || 0 : 0;
+};
 self.XrnTube.resolveRetryDue = function (id, entry, now) {
   const X = self.XrnTube;
   if (!entry || entry.gone || !X.subsAttempted(entry) || !X.knowsOneIdentity(id, entry)) return false;
-  if ((entry.idTries || 0) >= X.RESOLVE_MAX_TRIES) return false;
+  if (X.idTriesUsed(entry) >= X.RESOLVE_MAX_TRIES) return false;
   return now - entry.subsAt >= X.RESOLVE_RETRY_MS;
 };
 // chrome.storage.local. { list: [{ p: <pattern>, re: <bool: treat as regex> }],
