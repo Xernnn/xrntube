@@ -976,5 +976,63 @@ const noBlocks = { channels: {}, videos: {}, allowlist: {} };
   }
 }
 
+// ---- m.youtube.com: ytInitialData arrives as a string ----
+// The phone's page writes it as JSON in a string ('\x7b\x22responseContext…'),
+// and turns it into the object a few hundred KB of HTML later, in its last
+// inline script: `window['ytInitialData'] = JSON.parse(window['ytInitialData'])`.
+// Its deferred bundle runs straight after and reads the object, leaving the
+// hook no time to ask about it then. So the string is what has to be
+// filtered: the page's own JSON.parse must read the filtered text.
+{
+  const phone = (activeAtFirst) =>
+    page.evaluate(
+      async ([bl, data, activeAtFirst]) => {
+        window.__btHarness.setState(bl, null);
+        window.postMessage({ __xrntube: "config", active: activeAtFirst, exhausted: false, hideAutoChapters: false }, location.origin);
+        await new Promise((r) => setTimeout(r, 0));
+        window.ytInitialData = JSON.stringify(data); // var ytInitialData = '\x7b…';
+        // A blocklist that reaches the page after that write (the worker
+        // starting cold on a phone) still gets its chance.
+        if (!activeAtFirst) window.postMessage({ __xrntube: "config", active: true, exhausted: false, hideAutoChapters: false }, location.origin);
+        await new Promise((r) => setTimeout(r, 200)); // the rest of the page's HTML arriving
+        const wasString = typeof window.ytInitialData === "string";
+        const judged = window.__btDataLayer.candidates;
+        window.ytInitialData = JSON.parse(window.ytInitialData);
+        // What the bundle reads, at once: nothing may wait in between.
+        const read = JSON.parse(JSON.stringify(window.ytInitialData));
+        await new Promise((r) => setTimeout(r, 100));
+        return { wasString, read, judgedAgain: window.__btDataLayer.candidates - judged };
+      },
+      [
+        { channels: { [BAD]: { mode: "full" } }, videos: {}, allowlist: {} },
+        wrap([video("aaaaaaaaaaa", "blocked one", "Bad", BAD, "@bad"), video("bbbbbbbbbbb", "fine one", "Good", GOOD, "@good")]),
+        activeAtFirst
+      ]
+    );
+  const first = await phone(true);
+  first.wasString && same(videoIds(first.read), ["bbbbbbbbbbb"])
+    ? ok("m.youtube.com: the string ytInitialData is filtered before the page parses it, and stays a string")
+    : fail(`phone's first page: string ${first.wasString}, the page read ${JSON.stringify(videoIds(first.read))}`);
+  first.judgedAgain === 0
+    ? ok("…and the object the page makes of it isn't judged a second time")
+    : fail(`the parsed object was judged again (${first.judgedAgain} items)`);
+  const late = await phone(false);
+  late.wasString && same(videoIds(late.read), ["bbbbbbbbbbb"])
+    ? ok("…also when the blocklist reaches the page after the string was written")
+    : fail(`phone's first page, blocklist late: string ${late.wasString}, the page read ${JSON.stringify(videoIds(late.read))}`);
+  const none = await page.evaluate(async (data) => {
+    window.__btHarness.setState({ channels: {}, videos: {}, allowlist: {} }, null);
+    window.postMessage({ __xrntube: "config", active: true, exhausted: false, hideAutoChapters: false }, location.origin);
+    await new Promise((r) => setTimeout(r, 0));
+    const text = JSON.stringify(data);
+    window.ytInitialData = text;
+    await new Promise((r) => setTimeout(r, 200));
+    return window.ytInitialData === text;
+  }, wrap([video("bbbbbbbbbbb", "fine one", "Good", GOOD, "@good")]));
+  none
+    ? ok("…and a string with nothing to remove is left as it came, the same string")
+    : fail("a phone ytInitialData with nothing blocked was rewritten");
+}
+
 await browser.close();
 console.log("\nDONE");

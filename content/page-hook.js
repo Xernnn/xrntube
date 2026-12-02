@@ -1012,7 +1012,33 @@
   // which filters the first paint reliably but means a blocklist that never
   // arrives wedges the page. This is the opposite trade: never wedge, and win
   // the first paint only when we genuinely get there first.
+  //
+  // m.youtube.com writes it as a string of JSON instead ('\x7b\x22…'), and
+  // makes the object out of it in its last inline script —
+  // `window['ytInitialData'] = JSON.parse(window['ytInitialData'])` — right
+  // before its deferred bundle runs and reads it (as served on 3 Dec 2026).
+  // That object write leaves no time to ask content.js; the string write does,
+  // with a few hundred KB of the page's HTML still to come. So a parsed copy
+  // of the string is filtered, and written back as a string, which the page's
+  // own JSON.parse then reads, and the object it makes isn't judged again.
+  // If the page got there first, the object is filtered as on the desktop.
   let rawInitialData;
+  let judgedText = null; // the string as filtered, for the page to parse
+  function filterInitialString(text, what) {
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!data || typeof data !== "object") return;
+    filterData(data, what).then((n) => {
+      if (rawInitialData !== text) return; // parsed, or replaced, meanwhile
+      stats.initialData = n ? `filtered (${n})` : "filtered (0)";
+      if (n) rawInitialData = JSON.stringify(data);
+      judgedText = rawInitialData;
+    });
+  }
   try {
     Object.defineProperty(window, "ytInitialData", {
       configurable: true,
@@ -1021,7 +1047,14 @@
         return rawInitialData;
       },
       set(v) {
+        const fromJudged = judgedText !== null && rawInitialData === judgedText;
+        judgedText = null;
         rawInitialData = v;
+        if (typeof v === "string") {
+          // Everything else waits for the object the page makes of it.
+          if (active) filterInitialString(v, "ytInitialData (string)");
+          return;
+        }
         if (v && typeof v === "object") {
           noteOwners(v);
           noteChannel(v);
@@ -1032,7 +1065,7 @@
         } catch (e) {
           dbg("logo retarget threw", e);
         }
-        if (!active || !v || typeof v !== "object") return;
+        if (!active || !v || typeof v !== "object" || fromJudged) return;
         const target = v;
         filterData(target, "ytInitialData").then((n) => {
           if (target !== rawInitialData) return; // superseded by a later write
@@ -1080,7 +1113,9 @@
         }
         // A blocklist that arrives after ytInitialData was written still gets
         // a shot at it, as long as Polymer hasn't read it yet.
-        if (!was && active && rawInitialData) {
+        if (!was && active && typeof rawInitialData === "string") {
+          filterInitialString(rawInitialData, "ytInitialData (string, late)");
+        } else if (!was && active && rawInitialData) {
           const target = rawInitialData;
           filterData(target, "ytInitialData (late)").then((n) => {
             if (n) stats.initialData = `filtered late (${n})`;
