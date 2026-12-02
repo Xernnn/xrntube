@@ -3430,6 +3430,11 @@
   // About buttons that link its /channel/UC… form. The one place below the
   // byline that names the uploader and nobody else.
   const CREATOR_CARD_SEL = "ytd-video-description-infocards-section-renderer, ytm-video-description-infocards-section-renderer";
+  // A playlist's owner: the "by …" line in its page header's metadata, on www
+  // and m.youtube.com alike (measured live, 3 Dec 2026), or the legacy
+  // header's owner text. The same header holds the playlist's description,
+  // which links whatever channels it mentions.
+  const PLAYLIST_OWNER_SEL = "yt-content-metadata-view-model, #owner-text, ytd-video-owner-renderer";
   function findScopeForCurrentPage() {
     // The currently-visible Shorts player wins outright: several
     // ytd-reel-video-renderer elements are mounted at once for the vertical
@@ -3608,13 +3613,14 @@
     //
     // A collaboration's byline links nobody (an avatar stack and "A and B"):
     // its channels come from the video's owner renderer, which page-hook.js
-    // reads (hookOwners). Only a page with neither a byline that names a
-    // channel nor those (another page type, or one not rendered yet) is read
-    // whole, as before.
+    // reads (hookOwners). A playlist page's header is read the same way: its
+    // owner's line, not its description. Only a page with neither a byline
+    // that names a channel nor those (another page type, or one not rendered
+    // yet) is read whole, as before.
     const owners = videoId ? hookOwners.get(videoId) : null;
     let collectFrom = [scope];
     if (scope && scope.querySelector) {
-      const owner = scope.querySelector(OWNER_BYLINE_SEL);
+      const owner = scope.querySelector(location.pathname === "/playlist" ? PLAYLIST_OWNER_SEL : OWNER_BYLINE_SEL);
       const byline = !!(owner && owner.querySelector(CHANNEL_LINK_SEL));
       if (byline || owners) {
         collectFrom = byline ? [owner] : [];

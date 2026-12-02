@@ -23,6 +23,9 @@ import { chromium } from "playwright";
 // A collaboration credits channels its byline doesn't link: the page's own
 // JSON names them, and page-hook.js hands them over.
 //
+// A playlist page is judged by its owner's "by …" line, not by the channels
+// its description links.
+//
 // The age an age rule reads is the video on screen's too: the page's
 // publish-date block is written once per document load, and an in-app hop
 // to the next video leaves it naming the first one.
@@ -150,7 +153,21 @@ const CHANNEL_A = `<!doctype html><html><head><title>Soft Chan - YouTube</title>
   <meta property="og:url" content="https://www.youtube.com/channel/${SOFT_UC}">
   </head><body><div itemscope itemtype="http://schema.org/Person"><meta itemprop="identifier" content="${SOFT_UC}"></div>
   <ytd-app><ytd-browse page-subtype="channels">${gridTile("softvid0001")}${gridTile("softvid0002")}</ytd-browse></ytd-app></body></html>`;
-const PAGES = { "/@softchan": CHANNEL_A };
+// A playlist page, as YouTube draws one on www and m.youtube.com alike
+// (measured live, 3 Dec 2026): the page header holds the owner's "by …" line
+// in its metadata, and the playlist's description, which links whatever
+// channels it mentions.
+const PLAYLIST = `<!doctype html><html><head><title>A made-up playlist - YouTube</title></head><body><ytd-app><ytd-browse page-subtype="playlist">
+  <yt-page-header-renderer><yt-page-header-view-model>
+    <yt-dynamic-text-view-model>A made-up playlist</yt-dynamic-text-view-model>
+    <yt-content-metadata-view-model><yt-avatar-stack-view-model><avatar-view-model></avatar-view-model>
+      <a href="/@playlistowner">by Playlist Owner</a></yt-avatar-stack-view-model></yt-content-metadata-view-model>
+    <yt-description-preview-view-model><truncated-text><truncated-text-content>Songs picked with
+      <a href="/@mentionedchan">@mentionedchan</a> and <a href="/channel/${MENTIONED_UC}">a friend</a>.</truncated-text-content></truncated-text></yt-description-preview-view-model>
+    <yt-flexible-actions-view-model><button-view-model><a href="/watch?v=listvideo01&list=PLmadeupmadeupmadeup">Play all</a></button-view-model></yt-flexible-actions-view-model>
+  </yt-page-header-view-model></yt-page-header-renderer>
+</ytd-browse></ytd-app></body></html>`;
+const PAGES = { "/@softchan": CHANNEL_A, "/playlist": PLAYLIST };
 
 const AGED = {
   collabvid01: COLLAB,
@@ -281,6 +298,36 @@ const rows = collabTarget ? collabTarget.channels.map((c) => `${c.key}=${c.name}
 JSON.stringify(rows) === JSON.stringify(["@leadchan=Lead Chan", "@guestchan=Guest Chan"])
   ? ok("the popup offers both channels of a collaboration, one row each, by name")
   : fail("popup target on a collaboration: " + JSON.stringify(collabTarget));
+
+// ---- whose playlist this is ----
+const playlistLanding = async () => {
+  await page.goto("https://www.youtube.com/playlist?list=PLmadeupmadeupmadeup");
+  await page.waitForTimeout(3500);
+  return new URL(page.url()).pathname;
+};
+await block({ "@mentionedchan": entry(), [MENTIONED_UC]: entry() });
+at = await playlistLanding();
+at === "/playlist"
+  ? ok("a playlist whose description mentions blocked channels (by @handle and by UC id) stays")
+  : fail(`a playlist was bounced to ${at} for channels its description only mentions`);
+const listTarget = await (async () => {
+  const o = await ctx.newPage();
+  await o.goto(`chrome-extension://${new URL(sw.url()).host}/options/options.html`);
+  const t = await o.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: "*://www.youtube.com/playlist*" });
+    return tab ? chrome.tabs.sendMessage(tab.id, { type: "GET_PAGE_TARGET" }) : null;
+  });
+  await o.close();
+  return t;
+})();
+listTarget && JSON.stringify(listTarget.channels.map((c) => c.key)) === '["@playlistowner"]'
+  ? ok("…and the popup offers its owner alone")
+  : fail("popup target on a playlist: " + JSON.stringify(listTarget));
+await block({ "@playlistowner": entry() });
+at = await playlistLanding();
+at === "/feed/subscriptions"
+  ? ok("a blocked channel's playlist still bounces to Subscriptions")
+  : fail(`a blocked channel's playlist stayed on ${at}`);
 
 // ---- whose channel page this is, after an in-app hop ----
 // Soft Chan is blocked video-only by its UC id alone, so its own page shows
