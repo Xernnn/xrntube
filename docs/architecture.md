@@ -342,7 +342,11 @@ Two further consequences worth keeping:
   means a blocklist that never arrives wedges the page. Here `ytInitialData`
   is filtered opportunistically: the write starts the round-trip, and the
   edit lands in place if Polymer hasn't read it yet. We win the first paint
-  often, never at the cost of a hung page.
+  often, never at the cost of a hung page. m.youtube.com writes it as a
+  string of JSON and parses it into the object in its last inline script,
+  just before its deferred bundle reads it, so there the string is filtered
+  (a parsed copy, written back as a string for the page's own `JSON.parse`)
+  and the object made from it isn't judged again (`filterInitialString()`).
 
 One interaction to keep in mind when touching either side:
 `curbRunawayFeed()` decides a feed is short *because of us* by counting
@@ -775,8 +779,19 @@ them from `hookOwners`: every channel's two identities for the guard, one
 row per channel, by name, for the popup. Without them a blocked collaborator's
 video played, the popup offered the first channel twice and the second not
 at all, and a description mention bounced the video (the byline linking
-nobody, the whole metadata was read). Desktop only: m.youtube.com's watch
-data has no owner renderer. `popup-test` and `watchscope-test` guard it.
+nobody, the whole metadata was read). m.youtube.com's watch data has no
+owner renderer: its byline (`slimOwnerRenderer`, or a compact channel bar)
+names the uploader alone, and a collaboration's other channels are only in
+the line under the title, `videoMetadataViewModel`'s subtitle, as handles in
+text ("@mkbhd and @TheStudio", measured live 3 Dec 2026). `phoneOwnersIn()`
+adds those handles, and only when the uploader's own is among them, so a
+line that says something else is never read as channels. `popup-test` and
+`watchscope-test` guard it.
+
+A **playlist page** is read the same way: its page header holds the owner's
+"by …" line (`yt-content-metadata-view-model`, `PLAYLIST_OWNER_SEL`) and the
+playlist's description, which links whatever channels it mentions, so only
+the owner's line counts while it names a channel (`watchscope-test`).
 
 On **m.youtube.com** (a phone browser) the owner is the icon link in
 `ytm-slim-video-action-bar-renderer` and the scope is

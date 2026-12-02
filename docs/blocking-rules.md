@@ -490,7 +490,15 @@ the itemprops keep naming the page the tab was loaded on (measured live,
 2 Dec 2026), so they count only while the path is still the one the document
 was loaded at (`LOADED_PATH`). Read regardless, a video-only channel's page
 opened first made every channel page after it in that tab "its" page, and
-their videos were removed (`watchscope-test`). Confirmed live: `/c/mkbhd/videos` serves 200 directly rather than
+their videos were removed (`watchscope-test`). After such a hop the document
+names the channel by its `@handle` alone (the canonical link is
+`/@handle` then; on a fresh load it is `/channel/UC…`), so the other
+identity comes from the page's own data: `page-hook.js` reads
+`metadata.channelMetadataRenderer` (`externalId`, `vanityChannelUrl`) off
+ytInitialData and `/browse` and posts the pair, and `pageIdentityKeys()`
+adds the other half of whatever the page names. Without it a channel
+blocked by its UC id alone, not yet paired with its handle, showed its page
+as anyone's when reached by a click. Confirmed live: `/c/mkbhd/videos` serves 200 directly rather than
 server-redirecting, so the legacy path is reachable in practice, and
 `ownpage-test` covers it.
 

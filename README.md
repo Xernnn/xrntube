@@ -186,7 +186,7 @@ Four ways, all equivalent:
 |---|---|
 | **On a tile** | Click the tile's ⋮ (YouTube's own menu) → xrntube's options are at the bottom, under YouTube's: *Block this video*, *Block channel: X*, *Block all videos from X*. A banner confirms it, with an **Undo**. A tile with no ⋮ (a channel card in search) is blocked from the popup or by right-click |
 | **Right-click** | Right-click a video or channel link (or anywhere on a watch page) → **xrntube: block this channel** / **block this video** |
-| **Toolbar popup** | On a video or channel page, click the xrntube toolbar icon — it lists the video and every channel it found (each channel of a collaboration on the desktop site; on the phone, the ones its byline links), with both block modes per channel (and an **Unblock** button for anything already blocked) |
+| **Toolbar popup** | On a video or channel page, click the xrntube toolbar icon — it lists the video and every channel it found (each channel of a collaboration, on the desktop site by name, on the phone by handle), with both block modes per channel (and an **Unblock** button for anything already blocked) |
 | **Options page** | Paste into the **Block something** box at the top of the Blocklist tab — `@handles`, `UC…` IDs, channel links, video links, several at once |
 
 A tile that credits several channels (YouTube's collaboration attribution)
@@ -510,6 +510,7 @@ since is removed.
 | `contextMenus` | the right-click "block this channel / video" items |
 | `alarms` | the sync poll every 3 minutes, the hourly update check, and resuming a paused sub-count lookup |
 | `*://*.youtube.com/*` | the content scripts (also inside YouTube players embedded on other sites, which only act when *Block embedded videos too* is on), fetching a channel page to read its subscriber count and `@handle`, and YouTube's public oEmbed lookup for an embedded video's channel |
+| `*://*.youtube-nocookie.com/*` | YouTube's "privacy-enhanced" players that other sites embed from `youtube-nocookie.com/embed/…`: the content script runs in those players only, and blanks a blocked one when *Block embedded videos too* is on (or always, if you open one as a page of its own) |
 
 Nothing is sent anywhere else. There is no analytics, no account, and no
 remote config. The only outbound requests are to youtube.com (pages you were
@@ -592,8 +593,9 @@ side `npm run test:canary` checks the same thing against live YouTube.
   real phone browser. On the phone itself, the popup's health line (below) is
   the check: on a search page with a blocked channel it should say tiles were
   removed "before they appeared".
-- **Third-party embeds are opt-in**, and an embed can only be blanked from the
-  inside — the `<iframe>` itself can't be removed from a page we don't run on.
+- **Third-party embeds are opt-in** (youtube.com's and youtube-nocookie.com's
+  players alike), and an embed can only be blanked from the inside — the
+  `<iframe>` itself can't be removed from a page we don't run on.
 - **Network-level redirects are capped** at ~800 videos and ~3000 channels
   (most recently blocked first). Past that a blocked page still redirects, just
   a moment later, via the content script.
