@@ -753,6 +753,28 @@
     }
   }
 
+  // ---------- whose channel page this is ----------
+  //
+  // A channel page's data names its channel by both identities:
+  // `metadata.channelMetadataRenderer` has the UC id (`externalId`) and the
+  // handle (`vanityChannelUrl`, `ownerUrls`). The document doesn't, once the
+  // page was reached in-app: the address and the canonical link then give
+  // the @handle alone, and og:url and the schema.org block still name the
+  // page the tab was opened on (measured live, 3 Dec 2026). So the hook hands
+  // content.js the pair, as it does a video's owners. Only a channel tab's
+  // first response carries it (ytInitialData, or `/browse` on a hop).
+  function noteChannel(data) {
+    try {
+      const cm = data && data.metadata && data.metadata.channelMetadataRenderer;
+      if (!cm || typeof cm.externalId !== "string" || !UCID_RE.test(cm.externalId)) return;
+      const urls = [cm.vanityChannelUrl].concat(Array.isArray(cm.ownerUrls) ? cm.ownerUrls : []);
+      const handleUrl = urls.find((u) => typeof u === "string" && u.includes("/@"));
+      if (handleUrl) window.postMessage({ __xrntube: "channel", ucid: cm.externalId, handleUrl }, location.origin);
+    } catch (e) {
+      dbg("could not read the page's channel", e);
+    }
+  }
+
   // ---------- asking content.js ----------
 
   let nextJudgeId = 1;
@@ -961,6 +983,7 @@
         const data = JSON.parse(body);
         stats.responses += 1;
         if (what.endsWith("/next")) noteOwners(data);
+        if (what.endsWith("/browse")) noteChannel(data);
         const chapters = body.includes(AUTO_CHAPTERS_KEY) ? stripAutoChaptersFrom(data, what) : 0;
         if (!((await filterData(data, what)) + chapters)) return resp;
         return new Response(JSON.stringify(data), {
@@ -999,7 +1022,10 @@
       },
       set(v) {
         rawInitialData = v;
-        if (v && typeof v === "object") noteOwners(v);
+        if (v && typeof v === "object") {
+          noteOwners(v);
+          noteChannel(v);
+        }
         stripAutoChaptersFrom(v, "ytInitialData");
         try {
           retargetLogoIn(v);

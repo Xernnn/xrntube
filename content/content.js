@@ -1390,6 +1390,10 @@
       rememberHookOwners(d);
       return;
     }
+    if (d.__xrntube === "channel") {
+      rememberHookChannel(d);
+      return;
+    }
     if (d.__xrntube !== "judge" || !Array.isArray(d.items)) return;
     pageHookPresent = true; // a judge is proof too, if the hello was missed
     const blocked = [];
@@ -1815,6 +1819,36 @@
     // Arriving after the page was checked, they get a check of their own.
     if (blocklistLoaded && location.search.includes(d.videoId)) scheduleExtrasScrub();
   }
+
+  // Both identities of each channel whose page YouTube sent this tab, as
+  // page-hook.js read them off the page's own data (see noteChannel() there).
+  // A channel page reached in-app names its channel by the @handle alone, so
+  // one blocked by its UC id and not yet paired with its handle showed its
+  // videos as anyone's (a fresh load reads the UC id off og:url). Kept by
+  // identity, both ways, not by page: a handle names one channel, so a pair
+  // never goes stale the way a page's metadata does. Checked here: the
+  // message comes from the page.
+  const hookChannelPairs = new Map(); // "UC…" or lowercased "@handle" -> the other
+  const HOOK_CHANNELS_MAX = 100;
+  function rememberHookChannel(d) {
+    const ucid = typeof d.ucid === "string" && /^UC[\w-]{22}$/.test(d.ucid) ? d.ucid : null;
+    let handle = null;
+    if (typeof d.handleUrl === "string") {
+      try {
+        handle = normalizeChannelKey(new URL(d.handleUrl, location.origin).pathname);
+      } catch {}
+    }
+    if (!ucid || !handle || handle.charAt(0) !== "@") return;
+    const known = hookChannelPairs.get(ucid) === handle;
+    for (const [k, v] of [[ucid, handle], [handle.toLowerCase(), ucid]]) {
+      hookChannelPairs.delete(k);
+      hookChannelPairs.set(k, v);
+    }
+    while (hookChannelPairs.size > HOOK_CHANNELS_MAX) hookChannelPairs.delete(hookChannelPairs.keys().next().value);
+    // Arriving after the page was checked, it gets a check of its own.
+    if (!known && blocklistLoaded) scheduleExtrasScrub();
+  }
+  const pairedIdentity = (key) => hookChannelPairs.get(key.charAt(0) === "@" ? key.toLowerCase() : key) || null;
 
   // False in a tab whose extension was updated or reloaded since it loaded:
   // its content script stays on the page, cut off from everything else.
@@ -3496,6 +3530,13 @@
         const key = normalizeChannelKey(a.getAttribute("href") || "");
         if (key) keys.add(key);
       }
+    }
+    // The other identity of the channel the address names, from the page's
+    // own data: after an in-app hop the document gives the @handle alone.
+    const pathKey = normalizeChannelKey(location.pathname);
+    for (const key of pathKey ? [pathKey, ...keys] : keys) {
+      const other = pairedIdentity(key);
+      if (other) keys.add(other);
     }
     return keys;
   }
