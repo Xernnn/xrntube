@@ -61,8 +61,12 @@ is `{ title, ts, updated_at, hidden? }`). `mode` is from
   one published 18 hours ago under a 365-day rule. That is the "it throws me out
   even for a video that isn't in the blocked window" bug.
 
-  So: read `<meta itemprop="datePublished">` first — exact, ISO-8601 and
-  locale-proof, where the visible line says "16 Sept 2026" in en-GB and
+  So: read `<meta itemprop="datePublished">` first — but only while the
+  block's own `itemprop="identifier"` is the video on screen. YouTube writes
+  that block once per document load and an in-app hop leaves it alone
+  (measured live, 2 Dec 2026), so read regardless, every video after the
+  first in a tab took the first one's age (`watchscope-test`). The date is
+  exact, ISO-8601 and locale-proof, where the visible line says "16 Sept 2026" in en-GB and
   something else again per UI language (the English `Sep 16, 2026` fallback
   regex never matched it). Then a short, ordered list of *narrow* scopes
   (`ytd-watch-info-text`, `#info-container`, `ytd-watch-metadata`,
