@@ -11,7 +11,8 @@
     "unlimitedStorage"
   ],
   "host_permissions": [
-    "*://*.youtube.com/*"
+    "*://*.youtube.com/*",
+    "*://*.youtube-nocookie.com/*"
   ],
   "background": {
     "service_worker": "background/background.js",
@@ -73,6 +74,18 @@
       ],
       "css": [
         "content/content.css"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "*://*.youtube-nocookie.com/embed/*"
+      ],
+      "js": [
+        "shared/constants.js",
+        "shared/block-logic.js",
+        "content/content.js"
       ],
       "run_at": "document_start",
       "all_frames": true
