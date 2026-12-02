@@ -485,7 +485,12 @@ block was still caught by the nav guard's bounce, but an `EXCEPT_WHITELIST`
 or age-ruled channel reached by a legacy URL showed its entire grid. It falls
 through to `pageIdentityKeys()` (canonical / `og:url` / `meta[itemprop]` /
 the header's own links), which is what the nav guard already used for exactly
-this. Confirmed live: `/c/mkbhd/videos` serves 200 directly rather than
+this. Of those, only the canonical link follows an in-app hop: `og:url` and
+the itemprops keep naming the page the tab was loaded on (measured live,
+2 Dec 2026), so they count only while the path is still the one the document
+was loaded at (`LOADED_PATH`). Read regardless, a video-only channel's page
+opened first made every channel page after it in that tab "its" page, and
+their videos were removed (`watchscope-test`). Confirmed live: `/c/mkbhd/videos` serves 200 directly rather than
 server-redirecting, so the legacy path is reachable in practice, and
 `ownpage-test` covers it.
 

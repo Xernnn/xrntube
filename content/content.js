@@ -3446,6 +3446,14 @@
   // the reliable ones.
   const CHANNEL_HEADER_SEL =
     "ytd-channel-name, #channel-header, #channel-header-container, yt-page-header-renderer, .page-header-view-model-wiz";
+  // og:url and the schema.org itemprops are written once per document load;
+  // an in-app hop rewrites the canonical link and leaves them naming the page
+  // the tab was opened on. Measured live, 2 Dec 2026: from /@LinusTechTips to
+  // /@techquickie, og:url and itemprop="identifier" still gave LTT's UC id.
+  // Read regardless, a video-only channel's page opened first made every
+  // channel page after it in that tab its page too, and their videos went.
+  // So those two count only on the path the document was loaded at.
+  const LOADED_PATH = location.pathname;
   function pageIdentityKeys() {
     const keys = new Set();
     const add = (raw) => {
@@ -3463,12 +3471,14 @@
     };
 
     add(document.querySelector('link[rel="canonical"]')?.getAttribute("href"));
-    add(document.querySelector('meta[property="og:url"]')?.getAttribute("content"));
-    // itemprop="identifier" is the VIDEO id on a watch page, so only take a
-    // value that actually looks like a channel id.
-    for (const m of document.querySelectorAll('meta[itemprop="channelId"], meta[itemprop="identifier"]')) {
-      const v = m.getAttribute("content") || "";
-      if (/^UC[\w-]{22}$/.test(v)) keys.add(v);
+    if (location.pathname === LOADED_PATH) {
+      add(document.querySelector('meta[property="og:url"]')?.getAttribute("content"));
+      // itemprop="identifier" is the VIDEO id on a watch page, so only take a
+      // value that actually looks like a channel id.
+      for (const m of document.querySelectorAll('meta[itemprop="channelId"], meta[itemprop="identifier"]')) {
+        const v = m.getAttribute("content") || "";
+        if (/^UC[\w-]{22}$/.test(v)) keys.add(v);
+      }
     }
     // The channel header itself carries the other format (a /channel/UC… page
     // shows the @handle and vice versa) — scoped to the header so featured

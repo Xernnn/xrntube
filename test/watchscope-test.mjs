@@ -137,6 +137,21 @@ const COLLAB = `<!doctype html><html><head><title>A made-up collaboration - YouT
   </ytd-watch-metadata>
 </ytd-watch-flexy></ytd-app></body></html>`;
 
+// A channel's own page on a fresh load: its og:url and schema.org identifier
+// name it, and so does its canonical link. An in-app hop to another channel
+// rewrites the canonical link and leaves the other two naming the first
+// (measured live, 2 Dec 2026: from /@LinusTechTips to /@techquickie, og:url
+// still said LTT's UC id).
+const SOFT_UC = "UCsoftchan00000000000000";
+if (!/^UC[\w-]{22}$/.test(SOFT_UC)) throw new Error("test UC id is the wrong length");
+const gridTile = (id) => `<ytd-rich-item-renderer><a href="/watch?v=${id}">Upload ${id}</a></ytd-rich-item-renderer>`;
+const CHANNEL_A = `<!doctype html><html><head><title>Soft Chan - YouTube</title>
+  <link rel="canonical" href="https://www.youtube.com/channel/${SOFT_UC}">
+  <meta property="og:url" content="https://www.youtube.com/channel/${SOFT_UC}">
+  </head><body><div itemscope itemtype="http://schema.org/Person"><meta itemprop="identifier" content="${SOFT_UC}"></div>
+  <ytd-app><ytd-browse page-subtype="channels">${gridTile("softvid0001")}${gridTile("softvid0002")}</ytd-browse></ytd-app></body></html>`;
+const PAGES = { "/@softchan": CHANNEL_A };
+
 const AGED = {
   collabvid01: COLLAB,
   oldupload01: agedPage("oldupload01", "@otherchan", 700 * DAY, "1y ago"),
@@ -150,6 +165,7 @@ await ctx.route(/^https:\/\/(www|m)\.youtube\.com\//, (route) => {
     const body = AGED[u.searchParams.get("v")] || WATCH;
     return route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body });
   }
+  if (PAGES[u.pathname]) return route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: PAGES[u.pathname] });
   if (u.pathname === "/feed/subscriptions") return route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: SUBS });
   return route.fulfill({ status: 404, body: "" });
 });
@@ -248,6 +264,31 @@ const rows = collabTarget ? collabTarget.channels.map((c) => `${c.key}=${c.name}
 JSON.stringify(rows) === JSON.stringify(["@leadchan=Lead Chan", "@guestchan=Guest Chan"])
   ? ok("the popup offers both channels of a collaboration, one row each, by name")
   : fail("popup target on a collaboration: " + JSON.stringify(collabTarget));
+
+// ---- whose channel page this is, after an in-app hop ----
+// Soft Chan is blocked video-only by its UC id alone, so its own page shows
+// no videos. A hop from there to Other Chan's page must show Other Chan's.
+await block({ [SOFT_UC]: entry("exceptWhitelist") });
+await page.goto("https://www.youtube.com/@softchan");
+await page.waitForTimeout(2500);
+const shown = () =>
+  page.evaluate(() => [...document.querySelectorAll("ytd-rich-item-renderer")].filter((t) => t.isConnected && t.getClientRects().length).length);
+const onA = await shown();
+await page.evaluate(() => {
+  window.dispatchEvent(new CustomEvent("yt-navigate-start"));
+  history.pushState({}, "", "/@otherchan");
+  document.title = "Other Chan - YouTube";
+  document.querySelector('link[rel="canonical"]').href = "https://www.youtube.com/@otherchan";
+  document.querySelector("ytd-browse").innerHTML = ["othervid001", "othervid002", "othervid003"]
+    .map((id) => `<ytd-rich-item-renderer><a href="/watch?v=${id}">Upload ${id}</a></ytd-rich-item-renderer>`)
+    .join("");
+  window.dispatchEvent(new CustomEvent("yt-navigate-finish"));
+});
+await page.waitForTimeout(3000);
+const onB = await shown();
+onA === 0 && onB === 3
+  ? ok("a video-only channel's page hides its videos, and the next channel's page, reached in-app, shows all of its own")
+  : fail(`channel pages: ${onA} shown on the blocked one (want 0), ${onB} of 3 on the next one, reached in-app (judged as the first)`);
 
 // ---- the age the guard reads is the video on screen's ----
 // A video-only block of @agedchan, hiding its uploads older than 30 days. An
