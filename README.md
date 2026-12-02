@@ -186,7 +186,7 @@ Four ways, all equivalent:
 |---|---|
 | **On a tile** | Click the tile's ⋮ (YouTube's own menu) → xrntube's options are at the bottom, under YouTube's: *Block this video*, *Block channel: X*, *Block all videos from X*. A banner confirms it, with an **Undo**. A tile with no ⋮ (a channel card in search) is blocked from the popup or by right-click |
 | **Right-click** | Right-click a video or channel link (or anywhere on a watch page) → **xrntube: block this channel** / **block this video** |
-| **Toolbar popup** | On a video or channel page, click the xrntube toolbar icon — it lists the video and every channel it found, with both block modes per channel (and an **Unblock** button for anything already blocked) |
+| **Toolbar popup** | On a video or channel page, click the xrntube toolbar icon — it lists the video and every channel it found (each channel of a collaboration on the desktop site; on the phone, the ones its byline links), with both block modes per channel (and an **Unblock** button for anything already blocked) |
 | **Options page** | Paste into the **Block something** box at the top of the Blocklist tab — `@handles`, `UC…` IDs, channel links, video links, several at once |
 
 A tile that credits several channels (YouTube's collaboration attribution)
@@ -515,7 +515,9 @@ Nothing is sent anywhere else. There is no analytics, no account, and no
 remote config. The only outbound requests are to youtube.com (pages you were
 visiting anyway, plus the channel-info scrape) and, if you set it up, to your
 own sync server, which is also where a browser that installed the `.crx`
-looks for new versions. The font ships with the extension, so no font is
+looks for new versions. With **Show video thumbnails** on (it is off by
+default), the blocklist's video rows load their thumbnails from YouTube's
+image server, `i.ytimg.com`. The font ships with the extension, so no font is
 fetched from anywhere either.
 
 Your sync password (or device login) is kept in the browser's local extension
@@ -632,7 +634,7 @@ package.json                dev tooling only (Playwright); no build step
 
 ```bash
 npm run check      # syntax-check every script + parse the manifest
-npm run test:fast  # the tests that need no YouTube (~20s)
+npm run test:fast  # the tests that need no YouTube (~3 min)
 npm test           # full e2e suite (needs npm install once, and network)
 npm run package    # dist/xrntube-<version>.zip
 npm run release    # sign dist/xrntube-<version>.crx and publish it; installed copies update themselves
