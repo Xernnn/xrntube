@@ -104,9 +104,12 @@ function systemctl(...a) {
 
 function install() {
   mkdirSync(UNIT_DIR, { recursive: true });
-  // Absolute paths, resolved here: a user service doesn't get the login
-  // shell's PATH, and the repo's location is this machine's business, not
-  // something to write into the repo.
+  // A user service doesn't get the login shell's PATH, so it carries this
+  // one, and finds node through it: process.execPath is a versioned folder
+  // under a version manager (mise's installs/node/26.13.0), and once a newer
+  // node replaces it the timer would fail to start, weekly, with no
+  // notification. The repo's location is resolved here: it is this machine's
+  // business, not something to write into the repo.
   writeFileSync(
     join(UNIT_DIR, `${UNIT}.service`),
     `[Unit]
@@ -118,7 +121,7 @@ After=network-online.target
 Type=oneshot
 WorkingDirectory=${ROOT}
 Environment=PATH=${process.env.PATH}
-ExecStart=${process.execPath} ${join(ROOT, "scripts", "canary.mjs")}
+ExecStart=/usr/bin/env node ${join(ROOT, "scripts", "canary.mjs")}
 Nice=10
 `
   );
