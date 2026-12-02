@@ -1378,6 +1378,10 @@
       postHookConfig();
       return;
     }
+    if (d.__xrntube === "owners") {
+      rememberHookOwners(d);
+      return;
+    }
     if (d.__xrntube !== "judge" || !Array.isArray(d.items)) return;
     pageHookPresent = true; // a judge is proof too, if the hello was missed
     const blocked = [];
@@ -1776,6 +1780,32 @@
     hookUploaders.delete(it.videoId);
     hookUploaders.set(it.videoId, key);
     if (hookUploaders.size > HOOK_UPLOADERS_MAX) hookUploaders.delete(hookUploaders.keys().next().value);
+  }
+
+  // Who a watch page's video belongs to, as page-hook.js read it off the
+  // video's owner renderer: the uploader, or every channel of a
+  // collaboration, whose byline in the page is an avatar stack and plain
+  // text (see noteOwners() there). Keyed by video id, so an in-app hop never
+  // reads the last video's owners. Each is { ucid, handle, name }, checked
+  // here: the message comes from the page.
+  const hookOwners = new Map(); // videoId -> [{ ucid, handle, name }]
+  const HOOK_OWNERS_MAX = 50;
+  function rememberHookOwners(d) {
+    if (typeof d.videoId !== "string" || !/^[\w-]{11}$/.test(d.videoId) || !Array.isArray(d.owners)) return;
+    const owners = [];
+    for (const o of d.owners.slice(0, 20)) {
+      if (!o || typeof o !== "object") continue;
+      const ucid = typeof o.ucid === "string" && /^UC[\w-]{22}$/.test(o.ucid) ? o.ucid : null;
+      const handle = typeof o.handle === "string" ? normalizeChannelKey(o.handle) : null;
+      if (!ucid && !(handle && handle.charAt(0) === "@")) continue;
+      owners.push({ ucid, handle: handle && handle.charAt(0) === "@" ? handle : null, name: typeof o.name === "string" ? o.name.slice(0, 200) : "" });
+    }
+    if (!owners.length) return;
+    hookOwners.delete(d.videoId);
+    hookOwners.set(d.videoId, owners);
+    if (hookOwners.size > HOOK_OWNERS_MAX) hookOwners.delete(hookOwners.keys().next().value);
+    // Arriving after the page was checked, they get a check of their own.
+    if (blocklistLoaded && location.search.includes(d.videoId)) scheduleExtrasScrub();
   }
 
   // False in a tab whose extension was updated or reloaded since it loaded:
@@ -3517,17 +3547,30 @@
     // an entry keyed by the other identity still matches. The popup leaves it
     // out, or it would offer to block the same channel twice.
     //
-    // A page with no byline that names a channel (another page type, or one
-    // not rendered yet) is read whole, as before.
+    // A collaboration's byline links nobody (an avatar stack and "A and B"):
+    // its channels come from the video's owner renderer, which page-hook.js
+    // reads (hookOwners). Only a page with neither a byline that names a
+    // channel nor those (another page type, or one not rendered yet) is read
+    // whole, as before.
+    const owners = videoId ? hookOwners.get(videoId) : null;
     let collectFrom = [scope];
     if (scope && scope.querySelector) {
       const owner = scope.querySelector(OWNER_BYLINE_SEL);
-      if (owner && owner.querySelector(CHANNEL_LINK_SEL)) {
-        collectFrom = [owner];
+      const byline = !!(owner && owner.querySelector(CHANNEL_LINK_SEL));
+      if (byline || owners) {
+        collectFrom = byline ? [owner] : [];
         if (withAliases) collectFrom.push(...scope.querySelectorAll(CREATOR_CARD_SEL));
       }
     }
-    const channels = scope ? Array.from(collectChannelsIn(collectFrom), ([key, name]) => ({ key, name })) : [];
+    const found = scope ? collectChannelsIn(collectFrom) : new Map();
+    if (owners && !withAliases) {
+      // One row per channel, named as YouTube names it.
+      return { videoId, videoTitle, channels: owners.map((o) => ({ key: o.handle || o.ucid, name: o.name || found.get(o.handle) || "" })) };
+    }
+    for (const o of owners || []) {
+      for (const key of [o.handle, o.ucid]) if (key && !found.has(key)) found.set(key, o.name);
+    }
+    const channels = Array.from(found, ([key, name]) => ({ key, name }));
 
     return { videoId, videoTitle, channels };
   }

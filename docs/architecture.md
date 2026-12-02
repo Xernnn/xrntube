@@ -765,8 +765,18 @@ The byline holds only `/@handle`; the uploader's creator card under the
 description (`CREATOR_CARD_SEL`, its Videos / About buttons) carries
 `/channel/UC…/videos`, the other format, so the guard adds that card and the
 popup doesn't — with it the popup offered to block the same channel twice.
-Collaborators are all in the byline, so genuine multi-channel videos still
-get a row each. `popup-test` guards the popup's half.
+A **collaboration** is the exception: its byline is an avatar stack and
+"A and B" in plain text, and the channels are only in the dialog that text
+opens, which isn't in the DOM until opened (measured live on an MKBHD
+upload, 2 Dec 2026). `page-hook.js` reads them from the video's
+`videoOwnerRenderer` (ytInitialData, `/next`, `/get_watch`) and posts them as
+`owners` for that video id (`noteOwners()`); `getCurrentPageTarget()` takes
+them from `hookOwners`: every channel's two identities for the guard, one
+row per channel, by name, for the popup. Without them a blocked collaborator's
+video played, the popup offered the first channel twice and the second not
+at all, and a description mention bounced the video (the byline linking
+nobody, the whole metadata was read). Desktop only: m.youtube.com's watch
+data has no owner renderer. `popup-test` and `watchscope-test` guard it.
 
 On **m.youtube.com** (a phone browser) the owner is the icon link in
 `ytm-slim-video-action-bar-renderer` and the scope is
