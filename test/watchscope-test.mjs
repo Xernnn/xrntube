@@ -21,7 +21,8 @@ import { chromium } from "playwright";
 // still bounces.
 //
 // A collaboration credits channels its byline doesn't link: the page's own
-// JSON names them, and page-hook.js hands them over.
+// JSON names them, and page-hook.js hands them over. On the phone, by their
+// handles in the line under the title.
 //
 // A playlist page is judged by its owner's "by …" line, not by the channels
 // its description links.
@@ -169,7 +170,45 @@ const PLAYLIST = `<!doctype html><html><head><title>A made-up playlist - YouTube
 </ytd-browse></ytd-app></body></html>`;
 const PAGES = { "/@softchan": CHANNEL_A, "/playlist": PLAYLIST };
 
+// The same on the phone. m.youtube.com's data has no videoOwnerRenderer:
+// the byline is a slimOwnerRenderer naming the uploader alone, and a
+// collaboration's channels are only in the line under the title, as their
+// handles in text (measured live, 3 Dec 2026: "@mkbhd and @TheStudio"; a
+// single uploader's says "@RickAstleyYT"). The page writes its data as a
+// string and parses it a script later, as m.youtube.com does.
+const LEADP_UC = "UCleadphone0000000000000";
+if (!/^UC[\w-]{22}$/.test(LEADP_UC)) throw new Error("test UC id is the wrong length");
+const phoneWatch = (videoId, title, subtitle, owner) => {
+  const data = {
+    currentVideoEndpoint: { watchEndpoint: { videoId } },
+    contents: { singleColumnWatchNextResults: { results: { results: { contents: [
+      { slimVideoMetadataSectionRenderer: { contents: [
+        { videoMetadataViewModel: { title: { content: title }, videoSubtitle: { videoSubtitleViewModel: {
+          subtitle: { content: subtitle }, viewCount: { content: "4.7M views" }, date: { content: "5d ago" }
+        } } } },
+        { slimOwnerRenderer: {
+          title: { runs: [{ text: owner.name, navigationEndpoint: { browseEndpoint: { browseId: owner.uc, canonicalBaseUrl: "/" + owner.handle } } }] },
+          navigationEndpoint: { browseEndpoint: { browseId: owner.uc, canonicalBaseUrl: "/" + owner.handle } }
+        } }
+      ] } }
+    ] } } } }
+  };
+  return `<!doctype html><html><head><title>YouTube</title>
+  <script>var ytInitialData = ${JSON.stringify(JSON.stringify(data))};</script>
+  <script>window['ytInitialData'] = JSON.parse(window['ytInitialData']);</script></head><body><ytm-app><ytm-watch>
+  <ytm-slim-video-metadata-section-renderer>
+    <yt-video-metadata-view-model><h2>${title}</h2><span>${subtitle} · 4.7M views · 5d ago</span></yt-video-metadata-view-model>
+    <ytm-slim-owner-renderer><a href="/${owner.handle}">${owner.name}</a></ytm-slim-owner-renderer>
+  </ytm-slim-video-metadata-section-renderer>
+</ytm-watch></ytm-app></body></html>`;
+};
+const LEAD_PHONE = { name: "Lead Phone", uc: LEADP_UC, handle: "@leadphone" };
+
 const AGED = {
+  phonecolab1: phoneWatch("phonecolab1", "A made-up phone collaboration", "@leadphone and @guestphone", LEAD_PHONE),
+  // A line under the title that doesn't name the uploader isn't a list of
+  // its channels.
+  phonenotcl1: phoneWatch("phonenotcl1", "A made-up phone upload", "@guestphone", LEAD_PHONE),
   collabvid01: COLLAB,
   oldupload01: agedPage("oldupload01", "@otherchan", 700 * DAY, "1y ago"),
   newupload02: agedPage("newupload02", "@otherchan", 1 * DAY, "1d ago")
@@ -298,6 +337,38 @@ const rows = collabTarget ? collabTarget.channels.map((c) => `${c.key}=${c.name}
 JSON.stringify(rows) === JSON.stringify(["@leadchan=Lead Chan", "@guestchan=Guest Chan"])
   ? ok("the popup offers both channels of a collaboration, one row each, by name")
   : fail("popup target on a collaboration: " + JSON.stringify(collabTarget));
+
+// ---- a collaboration on the phone ----
+const phoneLanding = async (id) => {
+  await page.goto("https://m.youtube.com/watch?v=" + id);
+  await page.waitForTimeout(3500);
+  return new URL(page.url()).pathname;
+};
+await block({ "@guestphone": entry() });
+at = await phoneLanding("phonecolab1");
+at === "/feed/subscriptions"
+  ? ok("m.youtube.com: a collaboration bounces when the channel credited second is blocked, named only in the line under the title")
+  : fail(`a phone collaboration with a blocked collaborator stayed on ${at}`);
+at = await phoneLanding("phonenotcl1");
+at === "/watch"
+  ? ok("…but a line under the title that doesn't name the uploader isn't read as its channels")
+  : fail(`a phone video bounced to ${at} for a handle its subtitle names without the uploader's`);
+await block({ "@mentionedchan": entry() });
+await phoneLanding("phonecolab1");
+const phoneTarget = await (async () => {
+  const o = await ctx.newPage();
+  await o.goto(`chrome-extension://${new URL(sw.url()).host}/options/options.html`);
+  const t = await o.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: "*://m.youtube.com/watch*" });
+    return tab ? chrome.tabs.sendMessage(tab.id, { type: "GET_PAGE_TARGET" }) : null;
+  });
+  await o.close();
+  return t;
+})();
+const phoneRows = phoneTarget ? phoneTarget.channels.map((c) => `${c.key}=${c.name}`) : null;
+JSON.stringify(phoneRows) === JSON.stringify(["@leadphone=Lead Phone", "@guestphone="])
+  ? ok("…and the popup on the phone offers both channels of the collaboration, one row each")
+  : fail("popup target on a phone collaboration: " + JSON.stringify(phoneTarget));
 
 // ---- whose playlist this is ----
 const playlistLanding = async () => {
