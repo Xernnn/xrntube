@@ -18,15 +18,22 @@
 // refuses a count that isn't in the channel's own header.
 
 import fs from "node:fs";
+import vm from "node:vm";
 
 const bg = fs.readFileSync(new URL("../background/background.js", import.meta.url), "utf8");
 const region = bg.slice(
   bg.indexOf("// ---------- scrape a channel's public page"),
   bg.indexOf("// Which channel does this video belong to?")
 );
+// shared/constants.js for self.XrnTube.asciiUrlText(), which the handle goes through.
+const sandbox = {};
+sandbox.self = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(new URL("../shared/constants.js", import.meta.url), "utf8"), sandbox);
 const { scrapeChannelInfo, parseChannelHtml } = new Function(
+  "self",
   region + "\nreturn { scrapeChannelInfo, parseChannelHtml };"
-)();
+)(sandbox);
 
 const fail = (m) => {
   console.error("FAIL:", m);

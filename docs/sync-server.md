@@ -82,7 +82,10 @@ matter whether the proxy in front strips it.
   `state.json.damaged-<time>`, said in the log, and the newest copy in
   `history/` put in its place. It used to read as "version 0, empty", and the
   next device to sync wrote over the damaged file. The stand-in is older than
-  what the devices hold, so each merges with it as a first sync.
+  what the devices hold, so each merges with it as a first sync. A kept copy
+  in `history/` that can't be read is answered 500 ("that copy can't be
+  read") and one line in the log; it used to drop the connection with a
+  traceback.
 - **History**: every write first keeps the copy it replaces, gzipped, as
   `<data>/users/<user>/history/<written-at>-v<version>.json.gz`, with the
   counts in `index.json` beside them so listing decompresses nothing. Kept:

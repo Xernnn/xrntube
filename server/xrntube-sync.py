@@ -765,8 +765,15 @@ class Handler(BaseHTTPRequestHandler):
             name = os.path.basename(path[len("/history/"):])
             file = os.path.join(history_dir(user), name)
             if HISTORY_NAME.fullmatch(name) and os.path.isfile(file):
-                with gzip.open(file, "rt", encoding="utf-8") as f:
-                    doc = json.load(f)
+                # A damaged copy raised out of here: no answer, and a traceback in the log.
+                try:
+                    with gzip.open(file, "rt", encoding="utf-8") as f:
+                        doc = json.load(f)
+                    if not is_state(doc):
+                        raise ValueError("not a kept copy")
+                except (OSError, EOFError, ValueError, RecursionError, zlib.error) as e:
+                    sys.stderr.write(f"{user}: history/{name} can't be read: {type(e).__name__}\n")
+                    return self.send(500, "that copy can't be read")
                 body = json.dumps(doc.get("data") or {}, ensure_ascii=False, separators=(",", ":"))
                 return self.send(200, body, "application/json; charset=utf-8")
         if path.startswith("/download/"):

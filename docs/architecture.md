@@ -10,11 +10,19 @@ must be loaded via `<script>`/`importScripts` before any file that uses
 (MAIN) world with no `chrome.*` at all, and talks to content.js over
 `window.postMessage` — see its section below.
 
-The background context is one MV3 service worker, `background.js`, which
-pulls in the other two plain scripts with
-`importScripts("../shared/constants.js", "./server-sync.js")`. (Firefox, with
-its separate `background.scripts` path, is no longer supported: the extension
-targets Chromium browsers — Chrome on the desktop, Quetta on the phone.)
+The background context is `background.js`, run two ways from one manifest.
+Chromium (Chrome, Quetta on the phone) runs it as an MV3 service worker
+(`background.service_worker`), and it pulls in the other two plain scripts
+with `importScripts("../shared/constants.js", "./server-sync.js")`. Firefox
+and Zen (140 or newer) run it as an event page (`background.scripts`), which
+lists those two files before it and has no `importScripts`; the guard at the
+top of `background.js` skips the call there. What differs between the two at
+run time: Firefox has no `runtime.requestUpdateCheck()` and the `.xpi` has
+no update address (it updates only when a newer one is installed by hand, so
+**Check now** answers "No update address"; a temporary add-on reloads from
+its folder like an unpacked one), no service-worker `install` event, and it
+may withhold the YouTube host permission, which the popup asks for again
+(**Allow on YouTube**).
 
 ## `background/background.js`
 
@@ -507,7 +515,9 @@ and does four jobs of its own:
    re-checking the page's actual rendered channel(s) — via
    `findScopeForCurrentPage()` (scoped to e.g.
    `ytd-watch-metadata`/`ytd-playlist-header-renderer` so it never picks
-   up unrelated channels from elsewhere on the page) and `channelBlocks()`
+   up unrelated channels from elsewhere on the page), narrowed on a watch
+   page to the owner byline (`OWNER_BYLINE_SEL`) plus the uploader's own
+   creator card (`CREATOR_CARD_SEL`), never the description, and `channelBlocks()`
    (which knows about whitelist exceptions) — redirecting to
    `SAFE_LANDING_URL` (Subscriptions) if blocked. `yt-navigate-start` is
    also intercepted for an earlier bounce on exact video-ID matches and on
@@ -743,15 +753,30 @@ content script for `GET_PAGE_TARGET` (current video + the channels found
 in scope) and renders both block-mode buttons per channel (see [Channel
 block modes](blocking-rules.md)), same as the ⋮ menu rows. It renders **one row per
 returned channel**, which is why `getCurrentPageTarget(withAliases)` splits:
-the nav guard passes `true` and wants every identity format it can find (more
-chances to match however an entry is keyed), the popup passes nothing and
-wants one row per real channel. Without that split a watch page returned both
-`@handle` and `UC…` for the *same* channel and the popup offered to block it
-twice — the byline holds only `/@handle`, but the **description** carries
-`/channel/UC…/videos` and `/about` links, so collecting from the whole
-metadata swept up the other format. The popup path therefore narrows to
-`OWNER_BYLINE_SEL` first; collaborators are all in that byline, so genuine
-multi-channel videos still get a row each. `popup-test` guards it.
+the nav guard passes `true` and wants every identity format of the uploader
+it can find (more chances to match however an entry is keyed), the popup
+passes nothing and wants one row per real channel. Both read the owner byline
+(`OWNER_BYLINE_SEL`) and never the rest of `ytd-watch-metadata`, whose
+**description** links every channel it mentions: read whole, a video by
+someone never blocked bounced as soon as its description (or its "...more")
+showed a blocked channel, and the popup offered the description's channels
+as rows (measured live on a MrBeast upload, 2 Dec 2026; `watchscope-test`).
+The byline holds only `/@handle`; the uploader's creator card under the
+description (`CREATOR_CARD_SEL`, its Videos / About buttons) carries
+`/channel/UC…/videos`, the other format, so the guard adds that card and the
+popup doesn't — with it the popup offered to block the same channel twice.
+A **collaboration** is the exception: its byline is an avatar stack and
+"A and B" in plain text, and the channels are only in the dialog that text
+opens, which isn't in the DOM until opened (measured live on an MKBHD
+upload, 2 Dec 2026). `page-hook.js` reads them from the video's
+`videoOwnerRenderer` (ytInitialData, `/next`, `/get_watch`) and posts them as
+`owners` for that video id (`noteOwners()`); `getCurrentPageTarget()` takes
+them from `hookOwners`: every channel's two identities for the guard, one
+row per channel, by name, for the popup. Without them a blocked collaborator's
+video played, the popup offered the first channel twice and the second not
+at all, and a description mention bounced the video (the byline linking
+nobody, the whole metadata was read). Desktop only: m.youtube.com's watch
+data has no owner renderer. `popup-test` and `watchscope-test` guard it.
 
 On **m.youtube.com** (a phone browser) the owner is the icon link in
 `ytm-slim-video-action-bar-renderer` and the scope is
