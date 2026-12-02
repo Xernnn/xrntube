@@ -796,6 +796,24 @@ try {
         );
   }
 
+  // ---- a kept copy that can't be read ----
+  // GET /history/<name> read the gzip without a net: a damaged copy raised
+  // out of the handler, the connection closed with no answer, and the log got
+  // a traceback. Options → Sync → Restore said only "Failed to fetch".
+  {
+    const auth = { Authorization: "Basic " + Buffer.from(`${DAMAGED_USER}:damaged-pass`).toString("base64") };
+    const hist = join(dir, "data", "users", DAMAGED_USER, "history");
+    const name = readdirSync(hist).filter((n) => n.endsWith(".json.gz")).sort()[0];
+    writeFileSync(join(hist, name), "not gzip at all");
+    mark = serverLog.length;
+    const r = await fetch(`${URL_}/history/${name}`, { headers: auth }).catch((e) => ({ status: "no answer: " + e.message }));
+    const text = typeof r.text === "function" ? await r.text() : "";
+    await logSettles();
+    r.status === 500 && /can't be read/.test(text) && !serverLog.slice(mark).includes("Traceback")
+      ? ok("a kept copy that can't be read is answered 500 with a reason, not a dropped connection and a traceback")
+      : fail(`damaged history copy: ${r.status} ${JSON.stringify(text.slice(0, 80))}, log ${JSON.stringify(serverLog.slice(mark, mark + 200))}`);
+  }
+
   // ---- HEAD is a GET without its body ----
   // curl -I and monitors got http.server's 501 "Unsupported method", which a
   // log reader that rates every 5xx as an error shows as one. The update and
