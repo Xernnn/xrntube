@@ -29,6 +29,22 @@ const geckoId = manifest.browser_specific_settings?.gecko?.id || "";
   ? ok("the Firefox add-on id still starts xrntube@, so a new .xpi installs over the old one")
   : fail(`gecko id is ${JSON.stringify(geckoId)}`);
 
+// Zen and Firefox run the background as an event page, from the manifest's
+// background.scripts, with no importScripts: the files background.js imports
+// in Chromium must be listed there, before it and in the same order, or the
+// worker starts in Zen with self.XrnTube missing. Nothing else checked the
+// two lists agree.
+{
+  const bgSrc = read("background/background.js");
+  const call = bgSrc.match(/importScripts\(([^)]*)\)/);
+  const imported = call ? [...call[1].matchAll(/"([^"]+)"/g)].map((m) => new URL(m[1], new URL("background/", root)).pathname) : [];
+  const listed = (manifest.background?.scripts || []).map((f) => new URL(f, root).pathname);
+  const want = [...imported, new URL("background/background.js", root).pathname];
+  imported.length && JSON.stringify(listed) === JSON.stringify(want) && manifest.background?.service_worker === "background/background.js"
+    ? ok("background.scripts lists what the worker imports, in order, then background.js (Zen's event page)")
+    : fail(`background.scripts ${JSON.stringify(manifest.background?.scripts)} vs importScripts ${JSON.stringify(call && call[1])}`);
+}
+
 for (const page of ["popup/popup.html", "options/options.html"]) {
   const title = read(page).match(/<title>([^<]*)<\/title>/);
   title && title[1] === "xrntube"
