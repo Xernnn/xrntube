@@ -158,8 +158,25 @@ const AGED = {
   newupload02: agedPage("newupload02", "@otherchan", 1 * DAY, "1d ago")
 };
 
+// What YouTube fetches for a channel page reached in-app: the page's data,
+// whose metadata names the channel by both identities (shaped like the live
+// one, 3 Dec 2026).
+const HOPPED_UC = "UChoppedchan000000000000";
+if (!/^UC[\w-]{22}$/.test(HOPPED_UC)) throw new Error("test UC id is the wrong length");
+const BROWSE = {
+  responseContext: { serviceTrackingParams: [{ service: "GFEEDBACK", params: [{ key: "browse_id", value: HOPPED_UC }, { key: "route", value: "channel." }] }] },
+  metadata: { channelMetadataRenderer: {
+    title: "Hopped Chan",
+    externalId: HOPPED_UC,
+    ownerUrls: ["http://www.youtube.com/@hoppedchan"],
+    channelUrl: `https://www.youtube.com/channel/${HOPPED_UC}`,
+    vanityChannelUrl: "http://www.youtube.com/@hoppedchan"
+  } }
+};
+
 await ctx.route(/^https:\/\/(www|m)\.youtube\.com\//, (route) => {
   const u = new URL(route.request().url());
+  if (u.pathname === "/youtubei/v1/browse") return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(BROWSE) });
   if (route.request().resourceType() !== "document") return route.fulfill({ status: 404, body: "" });
   if (u.pathname === "/watch") {
     const body = AGED[u.searchParams.get("v")] || WATCH;
@@ -289,6 +306,32 @@ const onB = await shown();
 onA === 0 && onB === 3
   ? ok("a video-only channel's page hides its videos, and the next channel's page, reached in-app, shows all of its own")
   : fail(`channel pages: ${onA} shown on the blocked one (want 0), ${onB} of 3 on the next one, reached in-app (judged as the first)`);
+
+// The other way round: a channel blocked video-only by its UC id alone,
+// reached in-app. The document then names it only by its @handle (the
+// address and the canonical link; og:url and the schema.org block still name
+// the page the tab opened on), and its UC id is only in the data YouTube
+// fetched for the page, which page-hook.js reads.
+await block({ [HOPPED_UC]: entry("exceptWhitelist") });
+await page.goto("https://www.youtube.com/@softchan");
+await page.waitForTimeout(2500);
+const onSoft = await shown();
+await page.evaluate(async () => {
+  window.dispatchEvent(new CustomEvent("yt-navigate-start"));
+  await (await fetch("/youtubei/v1/browse?prettyPrint=false", { method: "POST", body: "{}" })).json();
+  history.pushState({}, "", "/@hoppedchan");
+  document.title = "Hopped Chan - YouTube";
+  document.querySelector('link[rel="canonical"]').href = "https://www.youtube.com/@hoppedchan";
+  document.querySelector("ytd-browse").innerHTML = ["hoppedvid01", "hoppedvid02", "hoppedvid03"]
+    .map((id) => `<ytd-rich-item-renderer><a href="/watch?v=${id}">Upload ${id}</a></ytd-rich-item-renderer>`)
+    .join("");
+  window.dispatchEvent(new CustomEvent("yt-navigate-finish"));
+});
+await page.waitForTimeout(3000);
+const onHopped = await shown();
+onSoft === 2 && onHopped === 0
+  ? ok("a channel blocked video-only by its UC id alone, its page reached in-app by its @handle, hides its videos")
+  : fail(`channel page reached in-app: ${onSoft} of 2 on the page before (want 2), ${onHopped} shown on the blocked one (want 0)`);
 
 // ---- the age the guard reads is the video on screen's ----
 // A video-only block of @agedchan, hiding its uploads older than 30 days. An
