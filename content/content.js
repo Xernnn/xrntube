@@ -1378,6 +1378,10 @@
       postHookConfig();
       return;
     }
+    if (d.__xrntube === "owners") {
+      rememberHookOwners(d);
+      return;
+    }
     if (d.__xrntube !== "judge" || !Array.isArray(d.items)) return;
     pageHookPresent = true; // a judge is proof too, if the hello was missed
     const blocked = [];
@@ -1776,6 +1780,32 @@
     hookUploaders.delete(it.videoId);
     hookUploaders.set(it.videoId, key);
     if (hookUploaders.size > HOOK_UPLOADERS_MAX) hookUploaders.delete(hookUploaders.keys().next().value);
+  }
+
+  // Who a watch page's video belongs to, as page-hook.js read it off the
+  // video's owner renderer: the uploader, or every channel of a
+  // collaboration, whose byline in the page is an avatar stack and plain
+  // text (see noteOwners() there). Keyed by video id, so an in-app hop never
+  // reads the last video's owners. Each is { ucid, handle, name }, checked
+  // here: the message comes from the page.
+  const hookOwners = new Map(); // videoId -> [{ ucid, handle, name }]
+  const HOOK_OWNERS_MAX = 50;
+  function rememberHookOwners(d) {
+    if (typeof d.videoId !== "string" || !/^[\w-]{11}$/.test(d.videoId) || !Array.isArray(d.owners)) return;
+    const owners = [];
+    for (const o of d.owners.slice(0, 20)) {
+      if (!o || typeof o !== "object") continue;
+      const ucid = typeof o.ucid === "string" && /^UC[\w-]{22}$/.test(o.ucid) ? o.ucid : null;
+      const handle = typeof o.handle === "string" ? normalizeChannelKey(o.handle) : null;
+      if (!ucid && !(handle && handle.charAt(0) === "@")) continue;
+      owners.push({ ucid, handle: handle && handle.charAt(0) === "@" ? handle : null, name: typeof o.name === "string" ? o.name.slice(0, 200) : "" });
+    }
+    if (!owners.length) return;
+    hookOwners.delete(d.videoId);
+    hookOwners.set(d.videoId, owners);
+    if (hookOwners.size > HOOK_OWNERS_MAX) hookOwners.delete(hookOwners.keys().next().value);
+    // Arriving after the page was checked, they get a check of their own.
+    if (blocklistLoaded && location.search.includes(d.videoId)) scheduleExtrasScrub();
   }
 
   // False in a tab whose extension was updated or reloaded since it loaded:
@@ -3354,6 +3384,10 @@
   // without the description's links to the same channel's other URL form.
   // m.youtube.com's is the owner icon in the action bar under the player.
   const OWNER_BYLINE_SEL = "#owner, ytd-video-owner-renderer, ytm-slim-owner-renderer, ytm-slim-video-action-bar-renderer";
+  // The uploader's own card under the description: its name, and Videos /
+  // About buttons that link its /channel/UC… form. The one place below the
+  // byline that names the uploader and nobody else.
+  const CREATOR_CARD_SEL = "ytd-video-description-infocards-section-renderer, ytm-video-description-infocards-section-renderer";
   function findScopeForCurrentPage() {
     // The currently-visible Shorts player wins outright: several
     // ytd-reel-video-renderer elements are mounted at once for the vertical
@@ -3412,6 +3446,14 @@
   // the reliable ones.
   const CHANNEL_HEADER_SEL =
     "ytd-channel-name, #channel-header, #channel-header-container, yt-page-header-renderer, .page-header-view-model-wiz";
+  // og:url and the schema.org itemprops are written once per document load;
+  // an in-app hop rewrites the canonical link and leaves them naming the page
+  // the tab was opened on. Measured live, 2 Dec 2026: from /@LinusTechTips to
+  // /@techquickie, og:url and itemprop="identifier" still gave LTT's UC id.
+  // Read regardless, a video-only channel's page opened first made every
+  // channel page after it in that tab its page too, and their videos went.
+  // So those two count only on the path the document was loaded at.
+  const LOADED_PATH = location.pathname;
   function pageIdentityKeys() {
     const keys = new Set();
     const add = (raw) => {
@@ -3429,12 +3471,14 @@
     };
 
     add(document.querySelector('link[rel="canonical"]')?.getAttribute("href"));
-    add(document.querySelector('meta[property="og:url"]')?.getAttribute("content"));
-    // itemprop="identifier" is the VIDEO id on a watch page, so only take a
-    // value that actually looks like a channel id.
-    for (const m of document.querySelectorAll('meta[itemprop="channelId"], meta[itemprop="identifier"]')) {
-      const v = m.getAttribute("content") || "";
-      if (/^UC[\w-]{22}$/.test(v)) keys.add(v);
+    if (location.pathname === LOADED_PATH) {
+      add(document.querySelector('meta[property="og:url"]')?.getAttribute("content"));
+      // itemprop="identifier" is the VIDEO id on a watch page, so only take a
+      // value that actually looks like a channel id.
+      for (const m of document.querySelectorAll('meta[itemprop="channelId"], meta[itemprop="identifier"]')) {
+        const v = m.getAttribute("content") || "";
+        if (/^UC[\w-]{22}$/.test(v)) keys.add(v);
+      }
     }
     // The channel header itself carries the other format (a /channel/UC… page
     // shows the @handle and vice versa) — scoped to the header so featured
@@ -3499,20 +3543,44 @@
     }
 
     const scope = findScopeForCurrentPage();
-    // For the block CHECK, collect from the whole scope: the more identity
-    // formats we see, the more likely one matches however the entry is keyed.
-    // For the POPUP, narrow to the owner byline first — confirmed live that a
-    // watch page's wider metadata also carries /channel/UC… links from the
-    // *description*, which are the same channel in its other format. Harmless
-    // for the check, but the popup renders one button per entry and would
-    // offer to block the same channel twice. The byline still lists every
-    // collaborator, so genuine multi-channel videos keep a row each.
-    let collectFrom = scope;
-    if (!withAliases && scope && scope.querySelector) {
+    // Whose video it is comes from the owner byline, which lists the uploader
+    // and every collaborator, and nothing else. The rest of the scope is not
+    // theirs to read: a watch page's ytd-watch-metadata also holds the
+    // description, which links every channel it mentions ("thanks to
+    // @sponsor", a creator's other channels). Read whole, it bounced a video
+    // by someone never blocked as soon as its description, or its "...more",
+    // showed a blocked channel (measured live, 2 Dec 2026), and the popup
+    // offered the description's channels as rows of their own.
+    //
+    // For the block CHECK, the uploader's own creator card is added: it links
+    // the uploader's /channel/UC… form where the byline links the @handle, so
+    // an entry keyed by the other identity still matches. The popup leaves it
+    // out, or it would offer to block the same channel twice.
+    //
+    // A collaboration's byline links nobody (an avatar stack and "A and B"):
+    // its channels come from the video's owner renderer, which page-hook.js
+    // reads (hookOwners). Only a page with neither a byline that names a
+    // channel nor those (another page type, or one not rendered yet) is read
+    // whole, as before.
+    const owners = videoId ? hookOwners.get(videoId) : null;
+    let collectFrom = [scope];
+    if (scope && scope.querySelector) {
       const owner = scope.querySelector(OWNER_BYLINE_SEL);
-      if (owner && owner.querySelector(CHANNEL_LINK_SEL)) collectFrom = owner;
+      const byline = !!(owner && owner.querySelector(CHANNEL_LINK_SEL));
+      if (byline || owners) {
+        collectFrom = byline ? [owner] : [];
+        if (withAliases) collectFrom.push(...scope.querySelectorAll(CREATOR_CARD_SEL));
+      }
     }
-    const channels = collectFrom ? Array.from(collectChannels(collectFrom), ([key, name]) => ({ key, name })) : [];
+    const found = scope ? collectChannelsIn(collectFrom) : new Map();
+    if (owners && !withAliases) {
+      // One row per channel, named as YouTube names it.
+      return { videoId, videoTitle, channels: owners.map((o) => ({ key: o.handle || o.ucid, name: o.name || found.get(o.handle) || "" })) };
+    }
+    for (const o of owners || []) {
+      for (const key of [o.handle, o.ucid]) if (key && !found.has(key)) found.set(key, o.name);
+    }
+    const channels = Array.from(found, ([key, name]) => ({ key, name }));
 
     return { videoId, videoTitle, channels };
   }
@@ -3552,7 +3620,7 @@
     if (!blocklistLoaded) return;
     const target = getCurrentPageTarget(true);
     if (target.channels.some((c) => isAllowlisted(c.key))) return; // allow-list wins
-    const ageDays = blockIndex.anyAgeRule && target.videoId ? currentPageAgeDays() : null;
+    const ageDays = blockIndex.anyAgeRule && target.videoId ? currentPageAgeDays(target.videoId) : null;
     const blocked =
       (target.videoId && blockIndex.videos.has(target.videoId)) ||
       matchesFilter(target) ||
@@ -3670,6 +3738,16 @@
   // en-GB and something else again in every other UI language, and the absolute
   // -date fallback below only ever understood the US "Sep 16, 2026" spelling.
   //
+  // But only while it is about the video on screen. That block
+  // (#watch7-content, a schema.org VideoObject) is written once per document
+  // load, and an in-app hop to the next video leaves it as it was: measured
+  // live, after a click from a Nov 2025 upload to a Jan 2026 one it still said
+  // Nov 2025. Read regardless, every video after the first in a tab took the
+  // first one's age: an age-ruled channel's new upload bounced after an old
+  // video, and its old ones played after a new one. The block names its video
+  // in `itemprop="identifier"`, so the date counts only when that is
+  // `videoId`; otherwise the visible line below, which YouTube does redraw.
+  //
   // **Never scan `document.body`.** That was the old fallback whenever the
   // watch metadata had not mounted yet, and `document.body.textContent`
   // *includes the contents of `<script>` tags*: on a watch page that is ~807KB
@@ -3687,11 +3765,12 @@
     ".slim-video-information-subtitle", // m.youtube.com: "1.9M views · 3 weeks ago"
     "yt-video-subtitle-view-model" // …and its view-model successor: "@chan 44K likes 2M views 1mo ago"
   ];
-  function currentPageAgeDays() {
+  function currentPageAgeDays(videoId) {
     const meta = document.querySelector(
       'meta[itemprop="datePublished"], meta[itemprop="uploadDate"]'
     );
-    if (meta && meta.content) {
+    const own = meta && (meta.closest("[itemscope]") || document).querySelector('meta[itemprop="identifier"]');
+    if (meta && meta.content && own && own.content === videoId) {
       const t = Date.parse(meta.content);
       if (!Number.isNaN(t)) {
         const days = (Date.now() - t) / 86400000;
