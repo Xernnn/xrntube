@@ -680,8 +680,8 @@
   // the single owner's in its title runs, a collaboration's in the dialog's
   // list items. So the hook hands content.js the video's owners — a
   // description of what YouTube sent, like a judge — and the nav guard and
-  // the popup read them from there. Desktop only: m.youtube.com's watch data
-  // has no videoOwnerRenderer, and its byline carries a link.
+  // the popup read them from there. m.youtube.com's watch data has no
+  // videoOwnerRenderer; see phoneOwnersIn() for what it has.
   function findKey(node, key, depth) {
     if (!node || typeof node !== "object" || depth > 14) return null;
     if (Array.isArray(node)) {
@@ -739,6 +739,40 @@
     return [...byId.values()].slice(0, 20);
   }
 
+  // m.youtube.com's byline is a slimOwnerRenderer, or a compact channel bar,
+  // and names the uploader alone. A collaboration's channels are only in the
+  // line under the title, `videoMetadataViewModel`'s subtitle, as their
+  // handles in plain text: "@mkbhd and @TheStudio" (measured live, 3 Dec
+  // 2026; a single uploader's says "@RickAstleyYT"). A handle names one
+  // channel, so reading them is no guess at a name; and they count only
+  // when the uploader's own handle is among them, so a line that says
+  // something else is never taken for a list of channels.
+  const HANDLE_IN_TEXT_RE = /(?:^|[^\p{L}\p{M}\p{N}._·-])@([\p{L}\p{M}\p{N}._·-]{3,30})/gu;
+  const sameHandle = (path) => {
+    try {
+      return decodeURIComponent(String(path).replace(/^\//, "")).toLowerCase();
+    } catch {
+      return String(path).replace(/^\//, "").toLowerCase();
+    }
+  };
+  function phoneOwnersIn(contents) {
+    const section = findKey(contents, "slimVideoMetadataSectionRenderer", 0);
+    if (!section) return [];
+    const bar = findKey(section, "slimOwnerRenderer", 0) || findKey(section, "compactChannelBarViewModel", 0);
+    const owners = bar ? ownersIn(bar) : [];
+    const sub = findKey(section, "videoSubtitleViewModel", 0);
+    const line = sub && sub.subtitle && typeof sub.subtitle.content === "string" ? sub.subtitle.content : "";
+    const named = [...line.matchAll(HANDLE_IN_TEXT_RE)].map((m) => "@" + m[1]);
+    const known = new Set(owners.filter((o) => o.handle).map((o) => sameHandle(o.handle)));
+    if (!named.some((h) => known.has(sameHandle(h)))) return owners;
+    for (const h of named) {
+      if (known.has(sameHandle(h)) || owners.length >= 20) continue;
+      known.add(sameHandle(h));
+      owners.push({ ucid: null, handle: "/" + h, name: "" });
+    }
+    return owners;
+  }
+
   // `root` is a watch-next response: ytInitialData on a watch page, `/next`,
   // or the watch-next part of `/get_watch`.
   function noteOwners(root) {
@@ -746,7 +780,7 @@
       const videoId = pick(root, "currentVideoEndpoint.watchEndpoint.videoId");
       if (typeof videoId !== "string" || !root.contents) return;
       const owner = findKey(root.contents, "videoOwnerRenderer", 0);
-      const owners = owner ? ownersIn(owner) : [];
+      const owners = owner ? ownersIn(owner) : phoneOwnersIn(root.contents);
       if (owners.length) window.postMessage({ __xrntube: "owners", videoId, owners }, location.origin);
     } catch (e) {
       dbg("could not read the owners", e);
