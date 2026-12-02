@@ -31,13 +31,21 @@
   // An embed can only be neutered from the inside — the extension has no
   // content script on the host page, so it cannot remove the <iframe> element
   // itself. Blanking the frame is the honest most we can do.
-  if (window.top !== window) {
+  //
+  // youtube-nocookie.com is the same player under the "privacy-enhanced" name
+  // the embedding site may pick (the manifest injects there for /embed/ only).
+  // Nothing on that host is YouTube's site, so a player there opened as a page
+  // of its own takes this path too — guarded like youtube.com's /embed/ opened
+  // directly, whatever the switch — and never the full setup below.
+  const nocookie = /(^|\.)youtube-nocookie\.com$/.test(location.hostname);
+  if (window.top !== window || nocookie) {
+    const inFrame = window.top !== window;
     const em = location.pathname.match(/^\/embed\/([\w-]{11})/);
     if (!em) return;
     const embedVideoId = em[1];
     chrome.storage.sync.get({ [SETTINGS_KEY]: null }, (sres) => {
       if (chrome.runtime.lastError) return;
-      if (!resolveSettings(sres[SETTINGS_KEY]).blockInEmbeds) return;
+      if (inFrame && !resolveSettings(sres[SETTINGS_KEY]).blockInEmbeds) return;
       // One question for the background, which has the list: the video, or
       // its channel (nothing on an embed page names the uploader, so oEmbed,
       // cached — the same lookup the top-level /embed/ guard uses), with the
