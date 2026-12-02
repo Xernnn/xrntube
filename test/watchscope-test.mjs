@@ -20,6 +20,9 @@ import { chromium } from "playwright";
 // the guard the uploader's other identity, so one blocked by its UC id alone
 // still bounces.
 //
+// A collaboration credits channels its byline doesn't link: the page's own
+// JSON names them, and page-hook.js hands them over.
+//
 // The age an age rule reads is the video on screen's too: the page's
 // publish-date block is written once per document load, and an in-app hop
 // to the next video leaves it naming the first one.
@@ -86,7 +89,56 @@ const agedPage = (id, owner, publishedMsAgo, ageText) => `<!doctype html><html><
       <div id="bottom-row"><ytd-watch-info-text>1K views ${ageText}</ytd-watch-info-text></div>
     </div>
   </ytd-watch-metadata></ytd-watch-flexy></ytd-app></body></html>`;
+// A collaboration, as YouTube serves one: the byline is an avatar stack and
+// "Lead Chan and Guest Chan" in plain text, the channels are only in the
+// dialog that text opens, which is in the page's JSON (videoOwnerRenderer)
+// and not in its DOM. page-hook.js reads them from there.
+const LEAD_UC = "UCleadchan00000000000000";
+const GUEST_UC = "UCguestchan0000000000000";
+if (!/^UC[\w-]{22}$/.test(LEAD_UC) || !/^UC[\w-]{22}$/.test(GUEST_UC)) throw new Error("test UC ids are the wrong length");
+const listItem = (name, uc, handle) => ({
+  listItemViewModel: { title: { content: name, commandRuns: [{ startIndex: 0, length: name.length, onTap: { innertubeCommand: { browseEndpoint: { browseId: uc, canonicalBaseUrl: "/" + handle } } } }] } }
+});
+const COLLAB_DATA = {
+  currentVideoEndpoint: { watchEndpoint: { videoId: "collabvid01" } },
+  contents: { twoColumnWatchNextResults: { results: { results: { contents: [
+    { videoPrimaryInfoRenderer: { title: { runs: [{ text: "A made-up collaboration" }] } } },
+    { videoSecondaryInfoRenderer: { owner: { videoOwnerRenderer: {
+      attributedTitle: { content: "Lead Chan and Guest Chan", commandRuns: [{ startIndex: 0, length: 24, onTap: { innertubeCommand: { showDialogCommand: {
+        panelLoadingStrategy: { inlineContent: { dialogViewModel: { customContent: { listViewModel: { listItems: [
+          listItem("Lead Chan", LEAD_UC, "@leadchan"),
+          listItem("Guest Chan", GUEST_UC, "@guestchan")
+        ] } } } } }
+      } } } }] }
+    } } } }
+  ] } } } }
+};
+const COLLAB = `<!doctype html><html><head><title>A made-up collaboration - YouTube</title>
+  <script>window.ytInitialData = ${JSON.stringify(COLLAB_DATA)};</script></head><body><ytd-app><ytd-watch-flexy>
+  <ytd-watch-metadata>
+    <div id="title"><h1>A made-up collaboration</h1></div>
+    <div id="above-the-fold">
+      <div id="top-row"><div id="owner"><ytd-video-owner-renderer>
+        <div id="avatar-stack"><yt-avatar-stack-view-model><avatar-view-model></avatar-view-model><avatar-view-model></avatar-view-model></yt-avatar-stack-view-model></div>
+        <div id="upload-info"><yt-attributed-string>Lead Chan and Guest Chan</yt-attributed-string></div>
+      </ytd-video-owner-renderer></div></div>
+      <div id="bottom-row"><div id="description"><div id="description-inner">
+        <ytd-text-inline-expander id="description-inline-expander">
+          <div id="expanded"><yt-attributed-string>Thanks to <a href="/@mentionedchan">@mentionedchan</a>.</yt-attributed-string></div>
+          <ytd-structured-description-content-renderer id="structured-description"><div id="items">
+            <ytd-video-description-infocards-section-renderer>
+              <a href="/@leadchan">Lead Chan</a>
+              <div id="social-links"><a href="/channel/${LEAD_UC}/videos">Videos</a></div>
+            </ytd-video-description-infocards-section-renderer>
+          </div></ytd-structured-description-content-renderer>
+        </ytd-text-inline-expander>
+      </div></div></div>
+    </div>
+  </ytd-watch-metadata>
+</ytd-watch-flexy></ytd-app></body></html>`;
+
 const AGED = {
+  collabvid01: COLLAB,
   oldupload01: agedPage("oldupload01", "@otherchan", 700 * DAY, "1y ago"),
   newupload02: agedPage("newupload02", "@otherchan", 1 * DAY, "1d ago")
 };
@@ -157,6 +209,45 @@ at = await landing();
 at === "/feed/subscriptions"
   ? ok("…and so does one blocked by its UC id alone, read off the uploader's own creator card")
   : fail(`an uploader blocked by UC id alone stayed on ${at}`);
+
+// ---- a collaboration: every channel it credits, from YouTube's JSON ----
+const popupTarget = async () => {
+  const o = await ctx.newPage();
+  await o.goto(`chrome-extension://${new URL(sw.url()).host}/options/options.html`);
+  const t = await o.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: "*://www.youtube.com/watch*" });
+    return tab ? chrome.tabs.sendMessage(tab.id, { type: "GET_PAGE_TARGET" }) : null;
+  });
+  await o.close();
+  return t;
+};
+const collab = async () => {
+  await page.goto("https://www.youtube.com/watch?v=collabvid01");
+  await page.waitForTimeout(3500);
+  return new URL(page.url()).pathname;
+};
+await block({ "@guestchan": entry() });
+at = await collab();
+at === "/feed/subscriptions"
+  ? ok("a collaboration bounces when the channel credited second is blocked, though the page links it nowhere")
+  : fail(`a collaboration with a blocked collaborator stayed on ${at}`);
+
+await block({ [LEAD_UC]: entry() });
+at = await collab();
+at === "/feed/subscriptions"
+  ? ok("…and when the first is blocked by its UC id alone")
+  : fail(`a collaboration whose first channel is blocked by UC id stayed on ${at}`);
+
+await block({ "@mentionedchan": entry() });
+at = await collab();
+at === "/watch"
+  ? ok("…but not for a channel its description only mentions")
+  : fail(`a collaboration bounced to ${at} for a channel its description mentions`);
+const collabTarget = await popupTarget();
+const rows = collabTarget ? collabTarget.channels.map((c) => `${c.key}=${c.name}`) : null;
+JSON.stringify(rows) === JSON.stringify(["@leadchan=Lead Chan", "@guestchan=Guest Chan"])
+  ? ok("the popup offers both channels of a collaboration, one row each, by name")
+  : fail("popup target on a collaboration: " + JSON.stringify(collabTarget));
 
 // ---- the age the guard reads is the video on screen's ----
 // A video-only block of @agedchan, hiding its uploads older than 30 days. An

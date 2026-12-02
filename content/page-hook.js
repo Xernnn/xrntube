@@ -670,6 +670,89 @@
     return n;
   }
 
+  // ---------- whose video is playing ----------
+  //
+  // A watch page's owner byline names one channel, or for a collaboration
+  // ("Marques Brownlee and The Studio", measured live 2 Dec 2026) an avatar
+  // stack and a line of plain text: the collaborators are only in a dialog
+  // the byline opens, which isn't in the page until it is opened. The JSON
+  // has them all: `videoOwnerRenderer` holds each channel's browseEndpoint,
+  // the single owner's in its title runs, a collaboration's in the dialog's
+  // list items. So the hook hands content.js the video's owners — a
+  // description of what YouTube sent, like a judge — and the nav guard and
+  // the popup read them from there. Desktop only: m.youtube.com's watch data
+  // has no videoOwnerRenderer, and its byline carries a link.
+  function findKey(node, key, depth) {
+    if (!node || typeof node !== "object" || depth > 14) return null;
+    if (Array.isArray(node)) {
+      for (const v of node) {
+        const hit = findKey(v, key, depth + 1);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    if (node[key] && typeof node[key] === "object") return node[key];
+    for (const k of Object.keys(node)) {
+      if (k === "secondaryResults") continue; // the related column: never the owner's
+      const hit = findKey(node[k], key, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  // Every channel the owner renderer links, by UC id, with the name of the
+  // run or list-item title that links it directly (a collaboration's
+  // "A and B" opens a dialog, so it names neither).
+  const UCID_RE = /^UC[\w-]{22}$/;
+  const channelOf = (cmd) => {
+    const be = cmd && cmd.browseEndpoint;
+    return be && typeof be.browseId === "string" && UCID_RE.test(be.browseId) ? be.browseId : null;
+  };
+  function ownersIn(owner) {
+    const byId = new Map();
+    const names = new Map();
+    const walk = (node, depth) => {
+      if (!node || typeof node !== "object" || depth > 40) return;
+      if (Array.isArray(node)) {
+        for (const v of node) walk(v, depth + 1);
+        return;
+      }
+      const be = node.browseEndpoint;
+      const id = channelOf(node);
+      if (id) {
+        const o = byId.get(id) || { ucid: id, handle: null, name: "" };
+        if (!o.handle && typeof be.canonicalBaseUrl === "string" && be.canonicalBaseUrl.startsWith("/@")) o.handle = be.canonicalBaseUrl;
+        byId.set(id, o);
+      }
+      // A run ({ text, navigationEndpoint }) or an attributed string
+      // ({ content, commandRuns }) that links one channel names it.
+      const text = typeof node.text === "string" ? node.text : typeof node.content === "string" ? node.content : "";
+      if (text) {
+        const linked = [channelOf(node.navigationEndpoint)];
+        if (Array.isArray(node.commandRuns)) for (const r of node.commandRuns) linked.push(channelOf(pick(r, "onTap.innertubeCommand")));
+        for (const l of linked) if (l && !names.has(l)) names.set(l, text.trim());
+      }
+      for (const k of Object.keys(node)) if (k !== "browseEndpoint") walk(node[k], depth + 1);
+    };
+    walk(owner, 0);
+    for (const [id, o] of byId) o.name = names.get(id) || "";
+    return [...byId.values()].slice(0, 20);
+  }
+
+  // `root` is a watch-next response: ytInitialData on a watch page, `/next`,
+  // or the watch-next part of `/get_watch`.
+  function noteOwners(root) {
+    try {
+      const videoId = pick(root, "currentVideoEndpoint.watchEndpoint.videoId");
+      if (typeof videoId !== "string" || !root.contents) return;
+      const owner = findKey(root.contents, "videoOwnerRenderer", 0);
+      const owners = owner ? ownersIn(owner) : [];
+      if (owners.length) window.postMessage({ __xrntube: "owners", videoId, owners }, location.origin);
+    } catch (e) {
+      dbg("could not read the owners", e);
+    }
+  }
+
   // ---------- asking content.js ----------
 
   let nextJudgeId = 1;
@@ -792,6 +875,7 @@
       try {
         const obj = JSON.parse(text);
         stats.responses += 1;
+        noteOwners(obj.watchNextResponse);
         const n = stripAutoChaptersFrom([obj], what) + (await filterData(obj, what));
         return n ? JSON.stringify(obj) : text;
       } catch (e) {
@@ -876,6 +960,7 @@
         const body = await resp.clone().text();
         const data = JSON.parse(body);
         stats.responses += 1;
+        if (what.endsWith("/next")) noteOwners(data);
         const chapters = body.includes(AUTO_CHAPTERS_KEY) ? stripAutoChaptersFrom(data, what) : 0;
         if (!((await filterData(data, what)) + chapters)) return resp;
         return new Response(JSON.stringify(data), {
@@ -914,6 +999,7 @@
       },
       set(v) {
         rawInitialData = v;
+        if (v && typeof v === "object") noteOwners(v);
         stripAutoChaptersFrom(v, "ytInitialData");
         try {
           retargetLogoIn(v);
