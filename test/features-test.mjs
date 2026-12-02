@@ -68,7 +68,8 @@ if (r && r.ok && /^[\d.,]+\s?[KMB]?$/i.test(r.subs || "")) {
 await p.reload();
 await p.waitForLoadState("domcontentloaded");
 await p.waitForTimeout(400);
-const tabCount = await p.locator("#filter-by option").count();
+// "Cut-off handles" (2.1.9) is a seventh, shown only while such entries exist.
+const tabCount = await p.locator("#filter-by option:not([hidden])").count();
 tabCount === 6 ? ok("6 filter options in the Show control") : fail("filter option count: " + tabCount);
 
 await p.selectOption("#filter-by", "videos");
