@@ -3567,7 +3567,7 @@
     if (!blocklistLoaded) return;
     const target = getCurrentPageTarget(true);
     if (target.channels.some((c) => isAllowlisted(c.key))) return; // allow-list wins
-    const ageDays = blockIndex.anyAgeRule && target.videoId ? currentPageAgeDays() : null;
+    const ageDays = blockIndex.anyAgeRule && target.videoId ? currentPageAgeDays(target.videoId) : null;
     const blocked =
       (target.videoId && blockIndex.videos.has(target.videoId)) ||
       matchesFilter(target) ||
@@ -3685,6 +3685,16 @@
   // en-GB and something else again in every other UI language, and the absolute
   // -date fallback below only ever understood the US "Sep 16, 2026" spelling.
   //
+  // But only while it is about the video on screen. That block
+  // (#watch7-content, a schema.org VideoObject) is written once per document
+  // load, and an in-app hop to the next video leaves it as it was: measured
+  // live, after a click from a Nov 2025 upload to a Jan 2026 one it still said
+  // Nov 2025. Read regardless, every video after the first in a tab took the
+  // first one's age: an age-ruled channel's new upload bounced after an old
+  // video, and its old ones played after a new one. The block names its video
+  // in `itemprop="identifier"`, so the date counts only when that is
+  // `videoId`; otherwise the visible line below, which YouTube does redraw.
+  //
   // **Never scan `document.body`.** That was the old fallback whenever the
   // watch metadata had not mounted yet, and `document.body.textContent`
   // *includes the contents of `<script>` tags*: on a watch page that is ~807KB
@@ -3702,11 +3712,12 @@
     ".slim-video-information-subtitle", // m.youtube.com: "1.9M views · 3 weeks ago"
     "yt-video-subtitle-view-model" // …and its view-model successor: "@chan 44K likes 2M views 1mo ago"
   ];
-  function currentPageAgeDays() {
+  function currentPageAgeDays(videoId) {
     const meta = document.querySelector(
       'meta[itemprop="datePublished"], meta[itemprop="uploadDate"]'
     );
-    if (meta && meta.content) {
+    const own = meta && (meta.closest("[itemscope]") || document).querySelector('meta[itemprop="identifier"]');
+    if (meta && meta.content && own && own.content === videoId) {
       const t = Date.parse(meta.content);
       if (!Number.isNaN(t)) {
         const days = (Date.now() - t) / 86400000;

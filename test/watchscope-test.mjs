@@ -19,6 +19,10 @@ import { chromium } from "playwright";
 // description (its Videos / About buttons) is the uploader, and still gives
 // the guard the uploader's other identity, so one blocked by its UC id alone
 // still bounces.
+//
+// The age an age rule reads is the video on screen's too: the page's
+// publish-date block is written once per document load, and an in-app hop
+// to the next video leaves it naming the first one.
 
 const EXT_PATH = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
 const ctx = await chromium.launchPersistentContext(`/tmp/bt-test-${process.pid}-${Math.random().toString(36).slice(2)}`, {
@@ -61,10 +65,39 @@ const WATCH = `<!doctype html><html><head><title>A made-up upload - YouTube</tit
 </ytd-watch-flexy></ytd-app></body></html>`;
 const SUBS = "<!doctype html><html><body>Subscriptions</body></html>";
 
+// A watch page as a fresh load serves it: the microformat block, with the
+// video's id and exact publish date, and the visible "views · age" line.
+// YouTube writes that block once per document load; an in-app hop to the
+// next video changes the byline and the visible line but leaves the block
+// as it was (measured live, 2 Dec 2026: after a hop from a Nov 2025 upload to
+// a Jan 2026 one, datePublished still said Nov 2025).
+const DAY = 86400000;
+const agedPage = (id, owner, publishedMsAgo, ageText) => `<!doctype html><html><head><title>Made-up ${id} - YouTube</title></head><body>
+  <div id="watch7-content" itemscope itemtype="http://schema.org/VideoObject">
+    <meta itemprop="identifier" content="${id}">
+    <meta itemprop="datePublished" content="${new Date(Date.now() - publishedMsAgo).toISOString()}">
+  </div>
+  <ytd-app><ytd-watch-flexy><ytd-watch-metadata>
+    <div id="title"><h1>Made-up ${id}</h1></div>
+    <div id="above-the-fold">
+      <div id="top-row"><div id="owner"><ytd-video-owner-renderer>
+        <div id="upload-info"><ytd-channel-name id="channel-name"><a href="/${owner}">${owner}</a></ytd-channel-name></div>
+      </ytd-video-owner-renderer></div></div>
+      <div id="bottom-row"><ytd-watch-info-text>1K views ${ageText}</ytd-watch-info-text></div>
+    </div>
+  </ytd-watch-metadata></ytd-watch-flexy></ytd-app></body></html>`;
+const AGED = {
+  oldupload01: agedPage("oldupload01", "@otherchan", 700 * DAY, "1y ago"),
+  newupload02: agedPage("newupload02", "@otherchan", 1 * DAY, "1d ago")
+};
+
 await ctx.route(/^https:\/\/(www|m)\.youtube\.com\//, (route) => {
   const u = new URL(route.request().url());
   if (route.request().resourceType() !== "document") return route.fulfill({ status: 404, body: "" });
-  if (u.pathname === "/watch") return route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: WATCH });
+  if (u.pathname === "/watch") {
+    const body = AGED[u.searchParams.get("v")] || WATCH;
+    return route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body });
+  }
   if (u.pathname === "/feed/subscriptions") return route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: SUBS });
   return route.fulfill({ status: 404, body: "" });
 });
@@ -124,6 +157,49 @@ at = await landing();
 at === "/feed/subscriptions"
   ? ok("…and so does one blocked by its UC id alone, read off the uploader's own creator card")
   : fail(`an uploader blocked by UC id alone stayed on ${at}`);
+
+// ---- the age the guard reads is the video on screen's ----
+// A video-only block of @agedchan, hiding its uploads older than 30 days. An
+// in-app hop is what YouTube does on a click: the address and the byline and
+// the visible line change, the document (and its microformat block) stays.
+async function hop(page, toId, owner, ageText) {
+  await page.evaluate(
+    ({ toId, owner, ageText }) => {
+      window.dispatchEvent(new CustomEvent("yt-navigate-start", { detail: { endpoint: { watchEndpoint: { videoId: toId } } } }));
+      history.pushState({}, "", "/watch?v=" + toId);
+      document.title = `Made-up ${toId} - YouTube`;
+      document.querySelector("ytd-channel-name").innerHTML = `<a href="/${owner}">${owner}</a>`;
+      document.querySelector("ytd-watch-info-text").textContent = `1K views ${ageText}`;
+      window.dispatchEvent(new CustomEvent("yt-navigate-finish"));
+    },
+    { toId, owner, ageText }
+  );
+  await page.waitForTimeout(3000);
+  return new URL(page.url()).pathname + new URL(page.url()).search;
+}
+await block({ "@agedchan": { ...entry("exceptWhitelist"), blockOlderThanDays: 30 } });
+
+await page.goto("https://www.youtube.com/watch?v=oldupload01");
+await page.waitForTimeout(2500);
+at = await hop(page, "newupload01", "@agedchan", "3d ago");
+at === "/watch?v=newupload01"
+  ? ok("an age-ruled channel's 3-day-old video, reached in-app from a two-year-old one, stays")
+  : fail(`an age-ruled channel's recent video, reached in-app from an old one, went to ${at} (judged by the old one's date)`);
+
+await page.goto("https://www.youtube.com/watch?v=newupload02");
+await page.waitForTimeout(2500);
+at = await hop(page, "oldupload02", "@agedchan", "2y ago");
+at === "/feed/subscriptions"
+  ? ok("…and its two-year-old video, reached in-app from a day-old one, bounces")
+  : fail(`an age-ruled channel's old video, reached in-app from a new one, stayed on ${at} (judged by the new one's date)`);
+
+// A fresh load still uses the exact date the page carries.
+AGED.oldupload03 = agedPage("oldupload03", "@agedchan", 400 * DAY, "");
+await page.goto("https://www.youtube.com/watch?v=oldupload03");
+await page.waitForTimeout(3000);
+new URL(page.url()).pathname === "/feed/subscriptions"
+  ? ok("…and a fresh load of an old one bounces on the page's own publish date, with no visible line yet")
+  : fail(`a fresh load of an age-ruled channel's old video stayed on ${page.url()}`);
 
 await ctx.close();
 console.log("\nDONE");
