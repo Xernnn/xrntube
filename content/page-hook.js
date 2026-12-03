@@ -680,8 +680,8 @@
   // the single owner's in its title runs, a collaboration's in the dialog's
   // list items. So the hook hands content.js the video's owners — a
   // description of what YouTube sent, like a judge — and the nav guard and
-  // the popup read them from there. Desktop only: m.youtube.com's watch data
-  // has no videoOwnerRenderer, and its byline carries a link.
+  // the popup read them from there. m.youtube.com's watch data has no
+  // videoOwnerRenderer; see phoneOwnersIn() for what it has.
   function findKey(node, key, depth) {
     if (!node || typeof node !== "object" || depth > 14) return null;
     if (Array.isArray(node)) {
@@ -739,6 +739,40 @@
     return [...byId.values()].slice(0, 20);
   }
 
+  // m.youtube.com's byline is a slimOwnerRenderer, or a compact channel bar,
+  // and names the uploader alone. A collaboration's channels are only in the
+  // line under the title, `videoMetadataViewModel`'s subtitle, as their
+  // handles in plain text: "@mkbhd and @TheStudio" (measured live, 3 Dec
+  // 2026; a single uploader's says "@RickAstleyYT"). A handle names one
+  // channel, so reading them is no guess at a name; and they count only
+  // when the uploader's own handle is among them, so a line that says
+  // something else is never taken for a list of channels.
+  const HANDLE_IN_TEXT_RE = /(?:^|[^\p{L}\p{M}\p{N}._·-])@([\p{L}\p{M}\p{N}._·-]{3,30})/gu;
+  const sameHandle = (path) => {
+    try {
+      return decodeURIComponent(String(path).replace(/^\//, "")).toLowerCase();
+    } catch {
+      return String(path).replace(/^\//, "").toLowerCase();
+    }
+  };
+  function phoneOwnersIn(contents) {
+    const section = findKey(contents, "slimVideoMetadataSectionRenderer", 0);
+    if (!section) return [];
+    const bar = findKey(section, "slimOwnerRenderer", 0) || findKey(section, "compactChannelBarViewModel", 0);
+    const owners = bar ? ownersIn(bar) : [];
+    const sub = findKey(section, "videoSubtitleViewModel", 0);
+    const line = sub && sub.subtitle && typeof sub.subtitle.content === "string" ? sub.subtitle.content : "";
+    const named = [...line.matchAll(HANDLE_IN_TEXT_RE)].map((m) => "@" + m[1]);
+    const known = new Set(owners.filter((o) => o.handle).map((o) => sameHandle(o.handle)));
+    if (!named.some((h) => known.has(sameHandle(h)))) return owners;
+    for (const h of named) {
+      if (known.has(sameHandle(h)) || owners.length >= 20) continue;
+      known.add(sameHandle(h));
+      owners.push({ ucid: null, handle: "/" + h, name: "" });
+    }
+    return owners;
+  }
+
   // `root` is a watch-next response: ytInitialData on a watch page, `/next`,
   // or the watch-next part of `/get_watch`.
   function noteOwners(root) {
@@ -746,10 +780,32 @@
       const videoId = pick(root, "currentVideoEndpoint.watchEndpoint.videoId");
       if (typeof videoId !== "string" || !root.contents) return;
       const owner = findKey(root.contents, "videoOwnerRenderer", 0);
-      const owners = owner ? ownersIn(owner) : [];
+      const owners = owner ? ownersIn(owner) : phoneOwnersIn(root.contents);
       if (owners.length) window.postMessage({ __xrntube: "owners", videoId, owners }, location.origin);
     } catch (e) {
       dbg("could not read the owners", e);
+    }
+  }
+
+  // ---------- whose channel page this is ----------
+  //
+  // A channel page's data names its channel by both identities:
+  // `metadata.channelMetadataRenderer` has the UC id (`externalId`) and the
+  // handle (`vanityChannelUrl`, `ownerUrls`). The document doesn't, once the
+  // page was reached in-app: the address and the canonical link then give
+  // the @handle alone, and og:url and the schema.org block still name the
+  // page the tab was opened on (measured live, 3 Dec 2026). So the hook hands
+  // content.js the pair, as it does a video's owners. Only a channel tab's
+  // first response carries it (ytInitialData, or `/browse` on a hop).
+  function noteChannel(data) {
+    try {
+      const cm = data && data.metadata && data.metadata.channelMetadataRenderer;
+      if (!cm || typeof cm.externalId !== "string" || !UCID_RE.test(cm.externalId)) return;
+      const urls = [cm.vanityChannelUrl].concat(Array.isArray(cm.ownerUrls) ? cm.ownerUrls : []);
+      const handleUrl = urls.find((u) => typeof u === "string" && u.includes("/@"));
+      if (handleUrl) window.postMessage({ __xrntube: "channel", ucid: cm.externalId, handleUrl }, location.origin);
+    } catch (e) {
+      dbg("could not read the page's channel", e);
     }
   }
 
@@ -961,6 +1017,7 @@
         const data = JSON.parse(body);
         stats.responses += 1;
         if (what.endsWith("/next")) noteOwners(data);
+        if (what.endsWith("/browse")) noteChannel(data);
         const chapters = body.includes(AUTO_CHAPTERS_KEY) ? stripAutoChaptersFrom(data, what) : 0;
         if (!((await filterData(data, what)) + chapters)) return resp;
         return new Response(JSON.stringify(data), {
@@ -989,7 +1046,33 @@
   // which filters the first paint reliably but means a blocklist that never
   // arrives wedges the page. This is the opposite trade: never wedge, and win
   // the first paint only when we genuinely get there first.
+  //
+  // m.youtube.com writes it as a string of JSON instead ('\x7b\x22…'), and
+  // makes the object out of it in its last inline script —
+  // `window['ytInitialData'] = JSON.parse(window['ytInitialData'])` — right
+  // before its deferred bundle runs and reads it (as served on 3 Dec 2026).
+  // That object write leaves no time to ask content.js; the string write does,
+  // with a few hundred KB of the page's HTML still to come. So a parsed copy
+  // of the string is filtered, and written back as a string, which the page's
+  // own JSON.parse then reads, and the object it makes isn't judged again.
+  // If the page got there first, the object is filtered as on the desktop.
   let rawInitialData;
+  let judgedText = null; // the string as filtered, for the page to parse
+  function filterInitialString(text, what) {
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!data || typeof data !== "object") return;
+    filterData(data, what).then((n) => {
+      if (rawInitialData !== text) return; // parsed, or replaced, meanwhile
+      stats.initialData = n ? `filtered (${n})` : "filtered (0)";
+      if (n) rawInitialData = JSON.stringify(data);
+      judgedText = rawInitialData;
+    });
+  }
   try {
     Object.defineProperty(window, "ytInitialData", {
       configurable: true,
@@ -998,15 +1081,25 @@
         return rawInitialData;
       },
       set(v) {
+        const fromJudged = judgedText !== null && rawInitialData === judgedText;
+        judgedText = null;
         rawInitialData = v;
-        if (v && typeof v === "object") noteOwners(v);
+        if (typeof v === "string") {
+          // Everything else waits for the object the page makes of it.
+          if (active) filterInitialString(v, "ytInitialData (string)");
+          return;
+        }
+        if (v && typeof v === "object") {
+          noteOwners(v);
+          noteChannel(v);
+        }
         stripAutoChaptersFrom(v, "ytInitialData");
         try {
           retargetLogoIn(v);
         } catch (e) {
           dbg("logo retarget threw", e);
         }
-        if (!active || !v || typeof v !== "object") return;
+        if (!active || !v || typeof v !== "object" || fromJudged) return;
         const target = v;
         filterData(target, "ytInitialData").then((n) => {
           if (target !== rawInitialData) return; // superseded by a later write
@@ -1054,7 +1147,9 @@
         }
         // A blocklist that arrives after ytInitialData was written still gets
         // a shot at it, as long as Polymer hasn't read it yet.
-        if (!was && active && rawInitialData) {
+        if (!was && active && typeof rawInitialData === "string") {
+          filterInitialString(rawInitialData, "ytInitialData (string, late)");
+        } else if (!was && active && rawInitialData) {
           const target = rawInitialData;
           filterData(target, "ytInitialData (late)").then((n) => {
             if (n) stats.initialData = `filtered late (${n})`;

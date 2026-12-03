@@ -76,8 +76,13 @@ const target = await opt.evaluate(async () => {
   const [tab] = await chrome.tabs.query({ url: "*://m.youtube.com/watch*" });
   return chrome.tabs.sendMessage(tab.id, { type: "GET_PAGE_TARGET" });
 });
-target.videoId === "adQyLViK_ZU" && target.videoTitle && target.videoTitle !== "YouTube" && target.channels.length === 1
-  ? ok(`popup target on a mobile watch page: "${target.videoTitle.slice(0, 40)}…" by ${target.channels[0].key}`)
+// This video is a collaboration (Mel Robbins and Oprah, 3 Dec 2026), which
+// the phone names by handle in the line under the title: the uploader first,
+// and each channel once.
+const targetKeys = target.channels.map((c) => c.key.toLowerCase());
+target.videoId === "adQyLViK_ZU" && target.videoTitle && target.videoTitle !== "YouTube" &&
+  targetKeys[0] === "@melrobbins" && new Set(targetKeys).size === targetKeys.length
+  ? ok(`popup target on a mobile watch page: "${target.videoTitle.slice(0, 40)}…" by ${target.channels.map((c) => c.key).join(", ")}`)
   : fail("mobile popup target: " + JSON.stringify(target));
 
 // ---- 3. xrntube's rows live in YouTube's ⋮ sheet, once ----

@@ -12,8 +12,10 @@ it names.
   `RENDERER_SELECTOR` targets.
 - **Third-party embeds are opt-in** (`blockInEmbeds`, the only leaf that ships
   OFF). `content_scripts.all_frames` is `true`, but `matches` is still
-  youtube.com only — so this injects into YouTube iframes, not into every
-  frame on the web. The frame path in `content.js` **returns before any of the
+  youtube.com, plus `youtube-nocookie.com/embed/*` (the "privacy-enhanced"
+  player a site may embed instead; a page there opened on its own takes the
+  frame path too, whatever the switch) — so this injects into YouTube
+  iframes, not into every frame on the web. The frame path in `content.js` **returns before any of the
   observers, stylesheets and timers are set up**; only a real `/embed/<id>`
   does any work, and only when the switch is on. Keep that early return first:
   the full init running in every embed on a page full of them is exactly the
