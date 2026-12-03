@@ -158,7 +158,11 @@ Three changes, together:
   lookup that still leaves it with one identity, cleared once it pairs —
   reaches `RESOLVE_MAX_TRIES` (3). A channel that really has no handle stops
   being asked about after that. Entries recorded before `idTries` existed
-  start at 0, so the old backlog gets its retries right away.
+  start at 0, so the old backlog gets its retries right away. Each try also
+  records the lookup's generation (`idTriesV`, `RESOLVE_LOOKUP_VERSION`), and
+  tries an older lookup made don't count (`idTriesUsed()`): when the lookup
+  learned to read handles with letters outside ASCII (2), every channel that
+  had used up its three against the old one got a fresh set.
 - **The sweep drops what's no longer due.** Every device's options page
   queues the same retries, and the answers reach the other devices through
   sync. Before each batch, `runSweep()` drops ids whose entry is gone or now

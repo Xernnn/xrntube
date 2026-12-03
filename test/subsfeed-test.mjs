@@ -16,7 +16,8 @@ import { chromium } from "playwright";
 //     hidden in the same document keeps its old tile.
 //
 // Also, while the routes are here: a settled page isn't rescanned every 2 s,
-// and an /embed/ player on another site is blanked when its video is blocked.
+// and an /embed/ player on another site — youtube.com's or
+// youtube-nocookie.com's — is blanked when its video is blocked.
 //
 // The JSON layer's half of these rules is datalayer-test's; this file is the
 // DOM scrub's, which is what catches what that layer can't see.
@@ -184,18 +185,50 @@ await ctx.route("https://embedhost.example/**", (route) =>
   route.fulfill({
     status: 200,
     contentType: "text/html",
-    body: '<!doctype html><iframe id="a" src="https://www.youtube.com/embed/embedvideo1"></iframe><iframe id="b" src="https://www.youtube.com/embed/embedvideo2"></iframe>'
+    body:
+      '<!doctype html><iframe id="a" src="https://www.youtube.com/embed/embedvideo1"></iframe><iframe id="b" src="https://www.youtube.com/embed/embedvideo2"></iframe>' +
+      '<iframe id="c" src="https://www.youtube-nocookie.com/embed/embedvideo1"></iframe><iframe id="d" src="https://www.youtube-nocookie.com/embed/embedvideo2"></iframe>'
   })
 );
-for (const id of ["embedvideo1", "embedvideo2"]) pages[`www.youtube.com/embed/${id}`] = `<!doctype html><html><body><p>player ${id}</p></body></html>`;
+// youtube-nocookie.com is YouTube's "privacy-enhanced" embed host: the same
+// player, chosen by the site that embeds it, never by the viewer.
+await ctx.route(/^https:\/\/www\.youtube-nocookie\.com\//, (route) => {
+  const u = new URL(route.request().url());
+  const body = route.request().resourceType() === "document" ? pages[u.host + u.pathname] : null;
+  return body
+    ? route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body })
+    : route.fulfill({ status: 404, body: "" });
+});
+for (const id of ["embedvideo1", "embedvideo2"]) {
+  pages[`www.youtube.com/embed/${id}`] = `<!doctype html><html><body><p>player ${id}</p></body></html>`;
+  pages[`www.youtube-nocookie.com/embed/${id}`] = `<!doctype html><html><body><p>player ${id}</p></body></html>`;
+}
 const host = await ctx.newPage();
 await host.goto("https://embedhost.example/");
 await host.waitForTimeout(3000);
 const frameText = (id) => host.frameLocator("#" + id).locator("body").textContent();
-const [embedA, embedB] = [await frameText("a"), await frameText("b")];
+const [embedA, embedB, embedC, embedD] = [await frameText("a"), await frameText("b"), await frameText("c"), await frameText("d")];
 /Blocked by xrntube/.test(embedA) && /player embedvideo2/.test(embedB)
   ? ok("on another site, the embedded player of a blocked channel's video is blanked, and another channel's plays")
   : fail("embeds: " + JSON.stringify({ embedA: embedA.slice(0, 120), embedB: embedB.slice(0, 120) }));
+/Blocked by xrntube/.test(embedC) && /player embedvideo2/.test(embedD)
+  ? ok("…and the same from youtube-nocookie.com (the privacy-enhanced embed)")
+  : fail("youtube-nocookie.com embeds: " + JSON.stringify({ embedC: embedC.slice(0, 120), embedD: embedD.slice(0, 120) }));
+
+// The same player opened as a page of its own, where the embedding site
+// isn't: the blocked channel's is blanked, another's plays, and none of the
+// YouTube page's machinery (stylesheets, observers) is set up there.
+const direct = await ctx.newPage();
+await direct.goto("https://www.youtube-nocookie.com/embed/embedvideo1");
+await direct.waitForTimeout(2500);
+const directBlocked = await direct.evaluate(() => document.body.textContent);
+await direct.goto("https://www.youtube-nocookie.com/embed/embedvideo2");
+await direct.waitForTimeout(2500);
+const directOther = await direct.evaluate(() => ({ text: document.body.textContent, ours: document.querySelectorAll("#bt-instant-hide, #bt-channel-page-hide").length }));
+await direct.close();
+/Blocked by xrntube/.test(directBlocked) && /player embedvideo2/.test(directOther.text) && directOther.ours === 0
+  ? ok("a youtube-nocookie.com player opened on its own: a blocked channel's is blanked, another's plays, with nothing else of ours on the page")
+  : fail("youtube-nocookie.com on its own: " + JSON.stringify({ directBlocked: directBlocked.slice(0, 120), directOther }));
 
 await ctx.close();
 console.log("\nDONE");

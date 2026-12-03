@@ -9,6 +9,7 @@ const {
   knowsOneIdentity,
   resolveRetryDue,
   RESOLVE_MAX_TRIES,
+  idTriesUsed,
   resolveSettings,
   safeSyncAddress,
   isDeviceLogin,
@@ -1963,7 +1964,7 @@ function lookupFailures() {
     if (!subsAttempted(e)) continue;
     if (knowsOneIdentity(id, e)) {
       out.oneId.push(id);
-      if ((e.idTries || 0) < RESOLVE_MAX_TRIES) out.retrying++;
+      if (idTriesUsed(e) < RESOLVE_MAX_TRIES) out.retrying++;
     } else if (e.subs === "hidden") out.hidden.push(id);
     else if (subsToNumber(e.subs) == null) out.noCount.push(id);
   }

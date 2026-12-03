@@ -31,13 +31,21 @@
   // An embed can only be neutered from the inside — the extension has no
   // content script on the host page, so it cannot remove the <iframe> element
   // itself. Blanking the frame is the honest most we can do.
-  if (window.top !== window) {
+  //
+  // youtube-nocookie.com is the same player under the "privacy-enhanced" name
+  // the embedding site may pick (the manifest injects there for /embed/ only).
+  // Nothing on that host is YouTube's site, so a player there opened as a page
+  // of its own takes this path too — guarded like youtube.com's /embed/ opened
+  // directly, whatever the switch — and never the full setup below.
+  const nocookie = /(^|\.)youtube-nocookie\.com$/.test(location.hostname);
+  if (window.top !== window || nocookie) {
+    const inFrame = window.top !== window;
     const em = location.pathname.match(/^\/embed\/([\w-]{11})/);
     if (!em) return;
     const embedVideoId = em[1];
     chrome.storage.sync.get({ [SETTINGS_KEY]: null }, (sres) => {
       if (chrome.runtime.lastError) return;
-      if (!resolveSettings(sres[SETTINGS_KEY]).blockInEmbeds) return;
+      if (inFrame && !resolveSettings(sres[SETTINGS_KEY]).blockInEmbeds) return;
       // One question for the background, which has the list: the video, or
       // its channel (nothing on an embed page names the uploader, so oEmbed,
       // cached — the same lookup the top-level /embed/ guard uses), with the
@@ -1382,6 +1390,10 @@
       rememberHookOwners(d);
       return;
     }
+    if (d.__xrntube === "channel") {
+      rememberHookChannel(d);
+      return;
+    }
     if (d.__xrntube !== "judge" || !Array.isArray(d.items)) return;
     pageHookPresent = true; // a judge is proof too, if the hello was missed
     const blocked = [];
@@ -1807,6 +1819,36 @@
     // Arriving after the page was checked, they get a check of their own.
     if (blocklistLoaded && location.search.includes(d.videoId)) scheduleExtrasScrub();
   }
+
+  // Both identities of each channel whose page YouTube sent this tab, as
+  // page-hook.js read them off the page's own data (see noteChannel() there).
+  // A channel page reached in-app names its channel by the @handle alone, so
+  // one blocked by its UC id and not yet paired with its handle showed its
+  // videos as anyone's (a fresh load reads the UC id off og:url). Kept by
+  // identity, both ways, not by page: a handle names one channel, so a pair
+  // never goes stale the way a page's metadata does. Checked here: the
+  // message comes from the page.
+  const hookChannelPairs = new Map(); // "UC…" or lowercased "@handle" -> the other
+  const HOOK_CHANNELS_MAX = 100;
+  function rememberHookChannel(d) {
+    const ucid = typeof d.ucid === "string" && /^UC[\w-]{22}$/.test(d.ucid) ? d.ucid : null;
+    let handle = null;
+    if (typeof d.handleUrl === "string") {
+      try {
+        handle = normalizeChannelKey(new URL(d.handleUrl, location.origin).pathname);
+      } catch {}
+    }
+    if (!ucid || !handle || handle.charAt(0) !== "@") return;
+    const known = hookChannelPairs.get(ucid) === handle;
+    for (const [k, v] of [[ucid, handle], [handle.toLowerCase(), ucid]]) {
+      hookChannelPairs.delete(k);
+      hookChannelPairs.set(k, v);
+    }
+    while (hookChannelPairs.size > HOOK_CHANNELS_MAX) hookChannelPairs.delete(hookChannelPairs.keys().next().value);
+    // Arriving after the page was checked, it gets a check of its own.
+    if (!known && blocklistLoaded) scheduleExtrasScrub();
+  }
+  const pairedIdentity = (key) => hookChannelPairs.get(key.charAt(0) === "@" ? key.toLowerCase() : key) || null;
 
   // False in a tab whose extension was updated or reloaded since it loaded:
   // its content script stays on the page, cut off from everything else.
@@ -3388,6 +3430,11 @@
   // About buttons that link its /channel/UC… form. The one place below the
   // byline that names the uploader and nobody else.
   const CREATOR_CARD_SEL = "ytd-video-description-infocards-section-renderer, ytm-video-description-infocards-section-renderer";
+  // A playlist's owner: the "by …" line in its page header's metadata, on www
+  // and m.youtube.com alike (measured live, 3 Dec 2026), or the legacy
+  // header's owner text. The same header holds the playlist's description,
+  // which links whatever channels it mentions.
+  const PLAYLIST_OWNER_SEL = "yt-content-metadata-view-model, #owner-text, ytd-video-owner-renderer";
   function findScopeForCurrentPage() {
     // The currently-visible Shorts player wins outright: several
     // ytd-reel-video-renderer elements are mounted at once for the vertical
@@ -3489,6 +3536,13 @@
         if (key) keys.add(key);
       }
     }
+    // The other identity of the channel the address names, from the page's
+    // own data: after an in-app hop the document gives the @handle alone.
+    const pathKey = normalizeChannelKey(location.pathname);
+    for (const key of pathKey ? [pathKey, ...keys] : keys) {
+      const other = pairedIdentity(key);
+      if (other) keys.add(other);
+    }
     return keys;
   }
 
@@ -3559,13 +3613,14 @@
     //
     // A collaboration's byline links nobody (an avatar stack and "A and B"):
     // its channels come from the video's owner renderer, which page-hook.js
-    // reads (hookOwners). Only a page with neither a byline that names a
-    // channel nor those (another page type, or one not rendered yet) is read
-    // whole, as before.
+    // reads (hookOwners). A playlist page's header is read the same way: its
+    // owner's line, not its description. Only a page with neither a byline
+    // that names a channel nor those (another page type, or one not rendered
+    // yet) is read whole, as before.
     const owners = videoId ? hookOwners.get(videoId) : null;
     let collectFrom = [scope];
     if (scope && scope.querySelector) {
-      const owner = scope.querySelector(OWNER_BYLINE_SEL);
+      const owner = scope.querySelector(location.pathname === "/playlist" ? PLAYLIST_OWNER_SEL : OWNER_BYLINE_SEL);
       const byline = !!(owner && owner.querySelector(CHANNEL_LINK_SEL));
       if (byline || owners) {
         collectFrom = byline ? [owner] : [];

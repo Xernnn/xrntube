@@ -40,6 +40,7 @@ await p.waitForTimeout(600);
 const msg = (m) => p.evaluate((mm) => chrome.runtime.sendMessage(mm), m);
 const blocklist = () => msg({ type: "GET_BLOCKLIST" });
 const SUBS_V = await p.evaluate(() => self.XrnTube.SUBS_SCRAPE_VERSION);
+const LOOKUP_V = await p.evaluate(() => self.XrnTube.RESOLVE_LOOKUP_VERSION);
 const now = Date.now();
 const stamped = (extra) => ({ ts: now, subsAt: now, subsV: SUBS_V, mode: "full", whitelist: {}, ...extra });
 
@@ -382,6 +383,7 @@ await ctx.route("https://www.youtube.com/**", (route) => {
   const url = route.request().url();
   asked.push(url);
   if (url.includes(R(1))) return route.fulfill({ status: 200, contentType: "text/html", body: channelPage(R(1), "@retriedone") });
+  if (url.includes(R(5))) return route.fulfill({ status: 200, contentType: "text/html", body: channelPage(R(5), "@retriedfive") });
   return route.fulfill({ status: 200, contentType: "text/html", body: "<html><body>nothing here</body></html>" });
 });
 await msg({ type: "DELETE_DATA", channels: "all", videos: "all" });
@@ -389,9 +391,12 @@ await msg({
   type: "IMPORT_BLOCKLIST",
   channels: {
     [R(1)]: stamped({ name: "Due", subsAt: now - 4 * DAY }), // one ID, looked up days ago: due
-    [R(2)]: stamped({ name: "Out of tries", subsAt: now - 4 * DAY, idTries: 3 }),
+    [R(2)]: stamped({ name: "Out of tries", subsAt: now - 4 * DAY, idTries: 3, idTriesV: LOOKUP_V }),
     [R(3)]: stamped({ name: "Just tried", subsAt: now - 3600e3 }), // one ID, but tried an hour ago
-    [R(4)]: { name: "Never looked up", ts: now, mode: "full", whitelist: {} } // gets a headerless page
+    [R(4)]: { name: "Never looked up", ts: now, mode: "full", whitelist: {} }, // gets a headerless page
+    // Out of tries, all of them made by the lookup before it read handles
+    // with letters outside ASCII (no `idTriesV`): those tries don't count.
+    [R(5)]: stamped({ name: "Out of tries before the handle fix", subsAt: now - 4 * DAY, idTries: 3 })
   },
   videos: {}
 });
@@ -412,6 +417,9 @@ after[R(1)].handle === "@retriedone" && after[R(1)].subs === "1.2M" && after[R(1
 askedFor(R(4)) && !after[R(4)].subsAt && !after[R(4)].idTries
   ? ok("a page with no channel header that yielded nothing is not recorded as a lookup (it's asked again later)")
   : fail("headerless page recorded: " + JSON.stringify(after[R(4)]));
+askedFor(R(5)) && after[R(5)].handle === "@retriedfive" && after[R(5)].idTries === undefined
+  ? ok("a one-ID channel that ran out of tries before the lookup read every handle is asked again, and pairs up")
+  : fail(`out of tries before the handle fix: asked=${askedFor(R(5))} ` + JSON.stringify(after[R(5)]));
 await ctx.unroute("https://www.youtube.com/**");
 
 // ---- 9. one channel stored twice is folded into one once it's paired ----
