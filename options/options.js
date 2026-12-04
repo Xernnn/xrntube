@@ -2556,6 +2556,7 @@ initSync();
 const UPDATE_RESULT = {
   reloading: (r) => `Version ${r.version}: reloading`,
   update_available: (r) => `Version ${r.version}: installing`,
+  update_waiting: (r) => `Version ${r.version} waiting`,
   no_update: () => "Up to date.",
   throttled: () => "Checked a moment ago: try later",
   no_update_url: () => "No update address",
@@ -2569,7 +2570,10 @@ async function initUpdates() {
   const blurb = $("update-blurb");
   const result = $("update-result");
   const button = $("update-check");
-  const { version, update_url: updateUrl } = chrome.runtime.getManifest();
+  const manifest = chrome.runtime.getManifest();
+  const { version } = manifest;
+  const bss = manifest.browser_specific_settings;
+  const updateUrl = manifest.update_url || (bss && bss.gecko && bss.gecko.update_url);
   const { installType } = await chrome.management.getSelf();
   if (installType === "development" && IS_GECKO) {
     blurb.textContent = `Version ${version} · temporary add-on`;

@@ -35,6 +35,19 @@ export const withUpdateUrl = (files, updateUrl) =>
     return [path, Buffer.from(JSON.stringify(m, null, 2) + "\n")];
   });
 
+// The same files with gecko.update_url added to the manifest: what goes in
+// the .xpi `npm run release` publishes for Zen (and Firefox), which then polls
+// that address for new versions itself, like a .crx install polls update_url.
+// The repo's manifest keeps none, so the server's address never enters it.
+export const withGeckoUpdateUrl = (files, updateUrl) =>
+  files.map(([path, data]) => {
+    if (path !== "manifest.json") return [path, data];
+    const m = JSON.parse(data.toString("utf8"));
+    const bss = m.browser_specific_settings || {};
+    m.browser_specific_settings = { ...bss, gecko: { ...bss.gecko, update_url: updateUrl } };
+    return [path, Buffer.from(JSON.stringify(m, null, 2) + "\n")];
+  });
+
 const DOS_TIME = 0; // 00:00:00
 const DOS_DATE = (2026 - 1980) << 9 | 1 << 5 | 1; // 2026-01-01
 
@@ -136,6 +149,26 @@ export const updateManifest = ({ id, version, codebase, crx }) => `<?xml version
   </app>
 </gupdate>
 `;
+
+// What Zen and Firefox fetch from gecko.update_url: Mozilla's updates.json,
+// the newest version for the add-on id and where its .xpi is. update_hash lets
+// the browser refuse a file that changed in transit.
+export const geckoUpdateManifest = ({ id, version, link, xpi }) =>
+  JSON.stringify(
+    { addons: { [id]: { updates: [{ version, update_link: link, update_hash: "sha256:" + createHash("sha256").update(xpi).digest("hex") }] } } },
+    null,
+    2
+  ) + "\n";
+
+// The version an updates.json offers the add-on `id`: null when it lists none.
+export function geckoOfferedVersion(json, id) {
+  try {
+    const list = JSON.parse(json).addons[id].updates;
+    return list.map((u) => u.version).reduce((a, b) => (compareVersions(a, b) >= 0 ? a : b)) || null;
+  } catch {
+    return null;
+  }
+}
 
 // "2.1.0" vs "2.0.13" → positive, zero or negative, comparing numerically.
 export function compareVersions(a, b) {
