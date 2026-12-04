@@ -568,6 +568,16 @@ function buildChannelRow(id, entry) {
       text: isSoft ? "Video-only" : "Full block"
     })
   );
+  // A snooze (the ⋮ menu's "Block … for 7 days"): the day it comes back.
+  if (entry.until > 0) {
+    meta.appendChild(
+      h("span", {
+        class: "local-tag snooze-tag",
+        text: "until " + new Date(entry.until).toLocaleDateString(undefined, { day: "numeric", month: "short" }),
+        title: new Date(entry.until).toLocaleString()
+      })
+    );
+  }
   if (entry.gone) {
     meta.appendChild(
       h("span", {

@@ -114,6 +114,11 @@ self.XrnTube.MSG = {
 // two must not drift; it used to be declared separately in both.
 self.XrnTube.SAFE_LANDING_URL = "https://www.youtube.com/feed/subscriptions";
 
+// The lengths a channel can be blocked for from the ⋮ menu, in days. The entry
+// then carries `until` (ms) and is removed when that passes (background.js →
+// snoozed channels). BLOCK_CHANNEL takes `days`, 1–365.
+self.XrnTube.SNOOZE_DAYS = [7, 30];
+
 self.XrnTube.CHANNEL_MODE = {
   FULL: "full",
   EXCEPT_WHITELIST: "exceptWhitelist"

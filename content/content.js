@@ -67,7 +67,7 @@
   // Where blocked content — and now Home and Shorts entirely — get sent
   // instead. One definition, in shared/constants.js, shared with the DNR
   // rules background.js builds against the same URL.
-  const { SAFE_LANDING_URL } = self.XrnTube;
+  const { SAFE_LANDING_URL, SNOOZE_DAYS } = self.XrnTube;
 
   // User-configurable feature toggles (options page). Every non-blocklist
   // behaviour — Shorts removal, homepage redirect, sidebar/masthead cleanup,
@@ -1924,6 +1924,18 @@
         unblock: { type: MSG.UNBLOCK_CHANNEL, id: key },
         done: `Blocked ${name || key}.`
       });
+      // A snooze: blocked in full for so many days, then back by itself
+      // (background.js → snoozed channels). One row, a button per length.
+      rows.push({
+        text: `Block ${shown || "this channel"} for`,
+        icon: "clock",
+        choices: SNOOZE_DAYS.map((days) => ({
+          label: `${days} days`,
+          block: { type: MSG.BLOCK_CHANNEL, id: key, name, mode: CHANNEL_MODE.FULL, days },
+          unblock: { type: MSG.UNBLOCK_CHANNEL, id: key },
+          done: `Blocked ${name || key} for ${days} days.`
+        }))
+      });
       // The softer mode: the channel itself stays reachable, only its videos
       // get blocked (with a whitelist manageable later from the options
       // page) — see CHANNEL_MODE.EXCEPT_WHITELIST in shared/constants.js.
@@ -1939,15 +1951,17 @@
   }
 
   const SVG_NS = "http://www.w3.org/2000/svg";
-  function blockIcon() {
+  const ICON_PATHS = {
+    block:
+      "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 1a8 8 0 0 1 6.32 12.9L7.1 5.68A7.96 7.96 0 0 1 12 4ZM4 12c0-1.85.63-3.55 1.68-4.9l11.22 11.22A8 8 0 0 1 4 12Z",
+    clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 1a8 8 0 1 1 0 16 8 8 0 0 1 0-16Zm-.5 3v5.7l4.15 2.49.52-.86-3.67-2.2V7h-1Z"
+  };
+  function blockIcon(kind) {
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
     svg.setAttribute("aria-hidden", "true");
     const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute(
-      "d",
-      "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 1a8 8 0 0 1 6.32 12.9L7.1 5.68A7.96 7.96 0 0 1 12 4ZM4 12c0-1.85.63-3.55 1.68-4.9l11.22 11.22A8 8 0 0 1 4 12Z"
-    );
+    path.setAttribute("d", ICON_PATHS[kind] || ICON_PATHS.block);
     svg.appendChild(path);
     return svg;
   }
@@ -2001,12 +2015,46 @@
   function addTileMenuRows(open, tile, info) {
     const sec = document.createElement(TILE_MENU_TAG);
     sec.dataset.kind = open.kind;
+    const pick = (e, r) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropTileMenu();
+      closeTileMenu(open);
+      // A block from here would go nowhere, and the tile coming back on the
+      // next load would be the first anyone heard of it.
+      if (!extensionAlive()) {
+        showToast("xrntube was updated since this page loaded. Reload the page to block from it.");
+        return;
+      }
+      blockAndRemove(tile, r.block, r.unblock, r.done);
+    };
     for (const r of tileMenuRows(info)) {
+      if (r.choices) {
+        // One row, one button per choice (the snooze lengths).
+        const row = document.createElement("div");
+        row.className = "bt-menu-row bt-menu-split";
+        row.appendChild(blockIcon(r.icon));
+        const text = document.createElement("span");
+        text.className = "bt-menu-text";
+        text.textContent = r.text;
+        row.appendChild(text);
+        for (const c of r.choices) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "bt-menu-chip";
+          b.textContent = c.label;
+          b.title = `${r.text} ${c.label}`;
+          b.addEventListener("click", (e) => pick(e, c));
+          row.appendChild(b);
+        }
+        sec.appendChild(row);
+        continue;
+      }
       const b = document.createElement("button");
       b.type = "button";
       b.className = "bt-menu-row";
       b.title = r.sub ? `${r.text} — ${r.sub}` : r.text;
-      b.appendChild(blockIcon());
+      b.appendChild(blockIcon(r.icon));
       const text = document.createElement("span");
       text.className = "bt-menu-text";
       text.textContent = r.text;
@@ -2017,19 +2065,7 @@
         text.appendChild(sub);
       }
       b.appendChild(text);
-      b.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        dropTileMenu();
-        closeTileMenu(open);
-        // A block from here would go nowhere, and the tile coming back on the
-        // next load would be the first anyone heard of it.
-        if (!extensionAlive()) {
-          showToast("xrntube was updated since this page loaded. Reload the page to block from it.");
-          return;
-        }
-        blockAndRemove(tile, r.block, r.unblock, r.done);
-      });
+      b.addEventListener("click", (e) => pick(e, r));
       sec.appendChild(b);
     }
     matchNativeRows(sec, open.host);

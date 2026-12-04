@@ -172,6 +172,78 @@ async function addEntry(kind, id, label, extra) {
   });
 }
 
+// ---------- snoozed channels ----------
+// "Block for 7 days / 30 days" from the ⋮ menu: a channel entry with `until`
+// (ms, the synced clock) is blocked like any other until then, and is then
+// removed as an unblock is, tombstone and all, so the removal syncs. Older
+// versions keep `until` as one more field and go on blocking; the tombstone
+// from a device on this version takes it off them too.
+//
+// With sync on, a snooze ends here only once this device has read the
+// server's copy after the end (`lastPulledAt`). Otherwise a device that was
+// off while another made the block permanent, or moved its end, would end
+// the old snooze on waking, before its first pull, and its tombstone would
+// outrank the change and unblock the channel everywhere.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SNOOZE_ALARM = "bt-snooze-end";
+const snoozeDays = (d) => (Number.isInteger(d) && d >= 1 && d <= 365 ? d : 0);
+
+// An already-blocked channel blocked again: `until` its new end, 0 for good.
+function resnooze(id, until) {
+  return updateStore((s) => {
+    const e = s.channels[id];
+    if (!e || !e.until) return false;
+    const next = { ...e, updated_at: stampAfter(entryStamp(e)) };
+    if (until) next.until = until;
+    else delete next.until;
+    s.channels[id] = next;
+  });
+}
+
+// Removes every snooze that has ended (and, with sync on, that the server
+// had ended too when this device last read it). Resolves to their keys.
+async function endSnoozes() {
+  const cfg = (await chrome.storage.local.get(STORAGE.SYNC_KEY))[STORAGE.SYNC_KEY] || {};
+  const now = syncedNow();
+  const seen = cfg.url && cfg.user ? Math.min(now, Number(cfg.lastPulledAt) || 0) : now;
+  const ended = [];
+  let waiting = false;
+  const state = await updateStore((s) => {
+    for (const [id, e] of Object.entries(s.channels)) {
+      const until = Number(e && e.until) || 0;
+      if (!until || until > now) continue;
+      if (until > seen) {
+        waiting = true;
+        continue;
+      }
+      delete s.channels[id];
+      s.tombstones["channel:" + id] = stampAfter(entryStamp(e));
+      ended.push(id);
+    }
+    if (!ended.length) return false;
+  });
+  if (ended.length) await broadcastUpdate(state);
+  // Due, but not yet read back from the server: look again after a pull or two
+  // (every few minutes while sync works).
+  if (waiting) chrome.alarms.create(SNOOZE_ALARM, { when: Date.now() + 5 * 60 * 1000 });
+  else if (!ended.length) await scheduleSnoozeEnd(state);
+  return ended;
+}
+
+// The alarm for the next snooze to end, or none. Set on every change to the
+// list (broadcastUpdate), so a snooze that arrived by sync is timed too.
+function scheduleSnoozeEnd(state) {
+  let next = Infinity;
+  for (const e of Object.values(state.channels || {})) {
+    const until = Number(e && e.until) || 0;
+    if (until) next = Math.min(next, until);
+  }
+  if (next === Infinity) return chrome.alarms.clear(SNOOZE_ALARM);
+  // `until` is on the synced clock, the alarm on this device's.
+  // Chromium fires no alarm sooner than 30 s from now.
+  return chrome.alarms.create(SNOOZE_ALARM, { when: Math.max(Date.now() + 30 * 1000, next - clockOffset + 1000) });
+}
+
 async function removeEntry(kind, id) {
   const bucket = kind === "channel" ? "channels" : "videos";
   let removed;
@@ -1102,6 +1174,7 @@ async function broadcastUpdate(state, { fromSync = false } = {}) {
     chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
   }
   await rebuildDnrRules(state);
+  await scheduleSnoozeEnd(state).catch(() => {});
   if (!fromSync && self.XrnTube.serverSync) self.XrnTube.serverSync.onLocalChange();
 }
 
@@ -1336,7 +1409,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         case MSG.BLOCK_CHANNEL: {
           const mode = msg.mode === CHANNEL_MODE.EXCEPT_WHITELIST ? CHANNEL_MODE.EXCEPT_WHITELIST : CHANNEL_MODE.FULL;
-          const state = await addEntry("channel", msg.id, msg.name, { mode, whitelist: {} });
+          const days = snoozeDays(msg.days);
+          const until = days ? syncedNow() + days * DAY_MS : 0;
+          let state = await addEntry("channel", msg.id, msg.name, { mode, whitelist: {}, ...(until ? { until } : {}) });
+          // Already blocked: a snooze moves to its new end, or ends with a
+          // block for good; a block for good stays one.
+          if (state.result === false) state = await resnooze(msg.id, until);
           await broadcastUpdate(state);
           sendResponse({ ok: true });
           enrichChannelIdentity(msg.id);
@@ -1740,12 +1818,14 @@ chrome.runtime.onStartup.addListener(async () => {
   await rebuildDnrRules(state);
   self.XrnTube.serverSync.onPoll();
   checkForUpdate();
+  endSnoozes().catch(() => {});
 });
 chrome.runtime.onInstalled.addListener(async () => {
   if (await repairCutHandles().catch(() => false)) self.XrnTube.serverSync.onLocalChange();
   const state = await loadAll();
   await rebuildDnrRules(state);
   setUpContextMenus();
+  endSnoozes().catch(() => {});
 });
 
 // ---------- right-click to block ----------
@@ -1868,6 +1948,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === SYNC.POLL_ALARM) self.XrnTube.serverSync.onPoll();
   if (alarm.name === SWEEP_ALARM) kickSweep();
   if (alarm.name === UPDATE_ALARM) checkForUpdate();
+  if (alarm.name === SNOOZE_ALARM) endSnoozes().catch(() => {});
 });
 
 // ---------- updating itself ----------
