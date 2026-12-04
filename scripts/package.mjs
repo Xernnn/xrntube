@@ -7,7 +7,10 @@
 //   node scripts/package.mjs --release           (npm run release) sign
 //       dist/xrntube-<version>.crx and publish it with dist/updates.xml on the
 //       sync server, where every browser that installed the .crx looks for new
-//       versions on its own. A version the server already has is bumped first;
+//       versions on its own; and dist/xrntube-<version>.xpi with
+//       dist/updates.json beside them, which Zen and Firefox poll the same way
+//       (unsigned: Zen runs with xpinstall.signatures.required=false). A
+//       version the server already has is bumped first;
 //       one older than the server's stops the release (scripts/crx.mjs →
 //       releaseVersion). Only from master with nothing left uncommitted
 //       (--force releases this tree anyway).
@@ -26,7 +29,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from "fs
 import { join, relative } from "path";
 import { homedir } from "os";
 import { execFileSync } from "child_process";
-import { packageFiles, withUpdateUrl, zip, crx3, extensionId, updateManifest, releaseVersion } from "./crx.mjs";
+import { packageFiles, withUpdateUrl, withGeckoUpdateUrl, zip, crx3, extensionId, updateManifest, geckoUpdateManifest, geckoOfferedVersion, releaseVersion } from "./crx.mjs";
 import { treeRefusals, signingKey, idRefusal, appIdOf } from "./release-guard.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -153,20 +156,40 @@ async function release() {
   writeFileSync(join(DIST, "updates.xml"), xml);
   console.log(`dist/${crxName}: ${Math.round(crx.length / 1024)} KB, extension ID ${id}`);
 
-  // The .crx files first and updates.xml last, each written beside its final
-  // name and moved into place, so a browser never reads a half-written file
-  // or a manifest pointing at a .crx that isn't there yet.
+  // The same code for Zen: an .xpi whose manifest names updates.json, which
+  // Zen reads on its own schedule (about:addons → Check for Updates: now).
+  const geckoId = JSON.parse(readFileSync(MANIFEST, "utf8")).browser_specific_settings.gecko.id;
+  const jsonUrl = `${server}/update/updates.json`;
+  const xpi = zip(withGeckoUpdateUrl(packageFiles(ROOT), jsonUrl));
+  const xpiName = `xrntube-${v}.xpi`;
+  writeFileSync(join(DIST, xpiName), xpi);
+  const json = geckoUpdateManifest({ id: geckoId, version: v, link: `${server}/update/${xpiName}`, xpi });
+  writeFileSync(join(DIST, "updates.json"), json);
+  console.log(`dist/${xpiName}: ${Math.round(xpi.length / 1024)} KB, add-on id ${geckoId}`);
+
+  // The packages first and the two update manifests last, each written
+  // beside its final name and moved into place, so a browser never reads a
+  // half-written file or a manifest pointing at a package that isn't there yet.
   const put = (name, data) => ssh(host, `cat > ${REMOTE_DIR}/update/${name}.part && mv ${REMOTE_DIR}/update/${name}.part ${REMOTE_DIR}/update/${name}`, data);
   ssh(host, `mkdir -p ${REMOTE_DIR}/update`);
   put(crxName, crx);
   put("xrntube.crx", crx); // the stable link a new install starts from
+  put(xpiName, xpi);
+  put("xrntube.xpi", xpi);
+  put("updates.json", Buffer.from(json));
   put("updates.xml", Buffer.from(xml));
-  ssh(host, `cd ${REMOTE_DIR}/update && for f in xrntube-*.crx; do [ "$f" = ${crxName} ] || rm -f "$f"; done`);
+  ssh(host, `cd ${REMOTE_DIR}/update && for f in xrntube-*.crx xrntube-*.xpi; do [ "$f" = ${crxName} ] || [ "$f" = ${xpiName} ] || rm -f "$f"; done`);
 
   const { version: now } = await liveUpdates(server);
   if (now !== v) throw new Error(`uploaded, but ${updateUrl} says ${now || "nothing"} — is the server's /update/ route deployed?`);
-  console.log(`published ${v}. Browsers with the .crx pick it up within hours, or at once from options → Sync → Check now.
-First install on a new device: ${server}/update/xrntube.crx`);
+  const res = await fetch(jsonUrl, { cache: "no-store" });
+  const nowZen = res.ok ? geckoOfferedVersion(await res.text(), geckoId) : null;
+  if (nowZen !== v) {
+    throw new Error(`the .crx is out, but ${jsonUrl} answered ${res.status}${nowZen ? ` with ${nowZen}` : ""}: deploy the server (an older one serves only .xml and .crx from /update/), then release again`);
+  }
+  console.log(`published ${v}. Browsers with the .crx, and Zen with an .xpi from here, pick it up within a day,
+or at once from options → Sync → Check now (the phone) and about:addons → Check for Updates (Zen).
+First install on a new device: ${server}/update/xrntube.crx (Quetta), ${server}/update/xrntube.xpi (Zen)`);
 }
 
 // The server's updates.xml: its text and the version it offers (both null

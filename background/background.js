@@ -1909,6 +1909,21 @@ async function checkForUpdate() {
     setTimeout(() => chrome.runtime.reload(), 250); // the reply reaches the caller first
     return { status: "reloading", version: onDisk, installType };
   }
+  // Zen and Firefox: an .xpi from `npm run release` names updates.json in
+  // gecko.update_url, and the browser takes new versions from it on its own
+  // schedule. There is no call that asks it to look now, so a newer version
+  // there is only reported: about:addons → Check for Updates installs it.
+  const geckoUrl = running.browser_specific_settings && running.browser_specific_settings.gecko && running.browser_specific_settings.gecko.update_url;
+  if (!running.update_url && geckoUrl) {
+    let offered;
+    try {
+      const res = await fetch(geckoUrl, { cache: "no-store", credentials: "omit" });
+      if (res.ok) offered = geckoOfferedVersion(await res.json(), chrome.runtime.id);
+    } catch {}
+    if (offered === undefined) return { status: "unreachable", version: running.version, installType };
+    if (!versionNewer(offered, running.version)) return { status: "no_update", version: running.version, installType };
+    return { status: "update_waiting", version: offered, installType };
+  }
   if (!running.update_url) return { status: "no_update_url", version: running.version, installType };
   // Ask the server first, and the browser only when there's something to
   // take. The browser backs requestUpdateCheck() off after every check it
@@ -1946,6 +1961,14 @@ function offeredVersion(xml, id) {
     return m ? m[1] : "";
   }
   return "";
+}
+
+// The newest version updates.json (scripts/crx.mjs's geckoUpdateManifest)
+// offers the add-on `id`, or "" when it lists none for it.
+function geckoOfferedVersion(doc, id) {
+  const addon = doc && doc.addons && doc.addons[id];
+  const list = (addon && Array.isArray(addon.updates) ? addon.updates : []).map((u) => String((u && u.version) || "")).filter((v) => /^[\d.]+$/.test(v));
+  return list.reduce((a, b) => (versionNewer(b, a) ? b : a), "");
 }
 
 // "2.1.10" is newer than "2.1.9": compared numerically, part by part.
