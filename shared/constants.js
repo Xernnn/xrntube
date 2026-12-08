@@ -129,6 +129,12 @@ self.XrnTube.isMixId = (id) => typeof id === "string" && id.startsWith("RD") && 
 // network layer (DNR) and content.js redirects to it from the page, and the
 // two must not drift; it used to be declared separately in both.
 self.XrnTube.SAFE_LANDING_URL = "https://www.youtube.com/feed/subscriptions";
+// What sent you there, for the line Subscriptions shows after a bounce
+// (content.js → "why was I sent here?"): a network redirect can carry it only
+// in the address, so background.js's rules land on SAFE_LANDING_URL plus
+// this fragment — v (a video id), p (a playlist id) or c (a channel key).
+// Read and taken off the address before YouTube's own scripts run.
+self.XrnTube.sentHash = (kind, id) => `#xrntube-sent=${kind}.${encodeURIComponent(String(id))}`;
 
 // The lengths a channel can be blocked for from the ⋮ menu, in days. The entry
 // then carries `until` (ms) and is removed when that passes (background.js →
