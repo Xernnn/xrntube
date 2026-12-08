@@ -315,6 +315,35 @@ equally bad one to *miss*, since nothing downstream can date a collection:
   Under a video-only block that deleted the one card on the search page that
   *is* the channel, with the reason "playlist by blocked channel UC…".
 
+### A playlist or Mix blocked by its own id
+
+The ⋮ menu's *Block this playlist* / *Block this Mix* (`MSG.BLOCK_PLAYLIST`)
+stores the list's id in the blocklist's `videos` map. `PLAYLIST_ID_RE`
+(`shared/constants.js`) tells the two apart: a video id is exactly 11
+characters, a list id two capitals and 10+ more. So the entry syncs, undoes
+and restores as a video does, and an older version keeps it and matches
+nothing with it. `buildBlockIndex()` puts these keys in `index.playlists`,
+and `blockReasonFor()` takes an `item.playlistId`:
+
+- **JSON layer:** a playlist lockup's `contentId` (`kindFrom` says
+  playlist), and `playlistId` on `playlistRenderer`, `radioRenderer` and
+  the rest of `PLAYLIST_BASE`.
+- **DOM:** `tileListId()`, the `list=` of the tile's links. **A row of a
+  list is never the list**: the queue beside a playing playlist or Mix and a
+  `/playlist` page's rows (`PLAYLIST_ROW_TAGS`) carry its id too, and the
+  list the page is playing (`pageListId()`) is never a tile's own.
+- **A Mix is a playlist, not its first video.** Its links are
+  `/watch?v=<first>&list=RD…&start_radio=1`, so the DOM used to judge it as
+  that video. `isMixId()` (every Mix and radio id starts `RD`) makes it a
+  playlist with no video id, as the JSON layer always had it.
+- **Pages:** `/playlist?list=<blocked>` bounces, and so does an in-app hop
+  to its `VL<id>` browse id. A watch page playing the list doesn't: the
+  video is judged as itself.
+
+The *Mixes* switch (`hideMixes`) removes every tile `isMixId()` calls a Mix,
+before paint by its radio tag or `list=RD…&start_radio=1` link, and in the
+scrub by `info.isMix`, counted as switch-hidden, not blocked.
+
 Community posts are **not** tiles (`RENDERER_SELECTOR` doesn't list them) —
 `POST_SELECTOR` (`ytd-backstage-post-thread-renderer` + friends) gets its
 own `processPost()` / `scrubPosts()` path: any `/@` or `/channel/UC` link in
