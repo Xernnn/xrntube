@@ -67,7 +67,52 @@
   // Where blocked content — and now Home and Shorts entirely — get sent
   // instead. One definition, in shared/constants.js, shared with the DNR
   // rules background.js builds against the same URL.
-  const { SAFE_LANDING_URL, SNOOZE_DAYS, PLAYLIST_ID_RE, isMixId } = self.XrnTube;
+  const { SAFE_LANDING_URL, SNOOZE_DAYS, PLAYLIST_ID_RE, isMixId, handleText } = self.XrnTube;
+
+  // ---------- "why was I sent here?" ----------
+  // A bounce off blocked content lands on Subscriptions, which then names what
+  // sent you for a few seconds (showSentLine()). What it was travels two ways:
+  //   - background.js's network rules can only put it in the address they
+  //     redirect to: the fragment sentHash() makes;
+  //   - this script's own bounces keep it in the tab's sessionStorage, for
+  //     the next page: a fragment can't carry these, since setting one on
+  //     the page you're already on (Subscriptions, when a tile there leads
+  //     to a blocked video) only changes the fragment and reloads nothing.
+  // Both are read and taken away here, at document_start, before YouTube's
+  // own scripts run. Each names only a key; the line says what the user's
+  // own list holds for it, or nothing, so an address someone else wrote can't
+  // put words of its own on the page.
+  const SENT_KEY = "xrntube-sent";
+  const SENT_MAX_AGE_MS = 20000;
+  let sentHere = null; // { kind, id }
+  {
+    const m = location.hash.match(/^#xrntube-sent=([vpc])\.(.{1,400})$/);
+    if (m) {
+      try {
+        sentHere = { kind: m[1], id: decodeURIComponent(m[2]) };
+      } catch {}
+      try {
+        history.replaceState(history.state, "", location.pathname + location.search);
+      } catch {}
+    }
+    try {
+      const raw = sessionStorage.getItem(SENT_KEY);
+      if (raw) {
+        sessionStorage.removeItem(SENT_KEY);
+        const s = JSON.parse(raw);
+        const fresh = s && Date.now() - Number(s.at) < SENT_MAX_AGE_MS;
+        if (!sentHere && fresh && /^[vpckl]$/.test(s.kind) && typeof s.id === "string") sentHere = { kind: s.kind, id: s.id };
+      }
+    } catch {}
+    if (location.pathname !== new URL(SAFE_LANDING_URL).pathname) sentHere = null;
+  }
+  // Before one of this script's bounces: what it bounces off.
+  function noteSent(why) {
+    if (!why || !why.kind) return;
+    try {
+      sessionStorage.setItem(SENT_KEY, JSON.stringify({ kind: why.kind, id: String(why.id), at: Date.now() }));
+    } catch {}
+  }
 
   // User-configurable feature toggles (options page). Every non-blocklist
   // behaviour — Shorts removal, homepage redirect, sidebar/masthead cleanup,
@@ -3403,7 +3448,9 @@
   // ---------- title-keyword filters (chrome.storage.local: bt_keywords) ----------
   // A video whose title matches any pattern is scrubbed. JS-scrub only — CSS
   // can't match text — so there's a one-frame window vs. the :has() layer.
+  let keywordRec = null; // as stored, for naming the keyword that sent you
   function applyKeywords(rec) {
+    keywordRec = rec || null;
     filterRec = compileFilters(rec);
     postHookConfig();
   }
@@ -3423,16 +3470,27 @@
     }
     return null;
   }
-  function matchesFilter(info) {
-    if (!info || !info.videoId) return false;
-    if (info.videoTitle && filterRec.matchers.some((r) => r.test(info.videoTitle))) return true;
+  // Which keyword or length rule a page's video falls under: { kind, id }
+  // for the line on Subscriptions ({} when no one keyword can be named), or
+  // null for none.
+  function filterWhy(info) {
+    if (!info || !info.videoId) return null;
+    if (info.videoTitle && filterRec.matchers.some((r) => r.test(info.videoTitle))) {
+      const hit = ((keywordRec && keywordRec.list) || []).find((k) => {
+        const r = compileFilters({ list: [k] }).matchers[0];
+        return r && r.test(info.videoTitle);
+      });
+      return hit ? { kind: "k", id: String(hit.p).trim() } : {};
+    }
     const d = info.durationSec;
     if (d != null && d > 0) {
-      if (filterRec.durMinSec > 0 && d < filterRec.durMinSec) return true;
-      if (filterRec.durMaxSec > 0 && d > filterRec.durMaxSec) return true;
+      if ((filterRec.durMinSec > 0 && d < filterRec.durMinSec) || (filterRec.durMaxSec > 0 && d > filterRec.durMaxSec)) {
+        return { kind: "l", id: String(d) };
+      }
     }
-    return false;
+    return null;
   }
+  const matchesFilter = (info) => !!filterWhy(info);
 
   // The switches are in synced storage, the keywords in local storage; the
   // scrubs start once both are read. A failed read still has to start them,
@@ -3448,6 +3506,7 @@
         applySettings(got[SETTINGS_KEY]);
         settingsLoaded = true;
         runExtras();
+        showSentLine();
       });
     read("sync", SETTINGS_KEY);
     read("local", KEYWORDS_KEY);
@@ -3522,6 +3581,7 @@
       }
       applyBlocklist(res.channels, res.videos, res.allowlist);
       blocklistLoaded = true;
+      showSentLine();
       // catch anything YouTube already inserted before the blocklist arrived
       sweep(document.documentElement);
       scrubOwnChannelPage(document.documentElement);
@@ -3767,10 +3827,62 @@
   // broken. `bounced` stops a slow redirect from being fired repeatedly by
   // the heartbeat while the new page is still loading.
   let bounced = false;
-  function bounce() {
+  function bounce(why) {
     if (bounced) return;
     bounced = true;
+    noteSent(why);
     window.location.replace(SAFE_LANDING_URL);
+  }
+
+  // The line Subscriptions shows after a bounce: what the user's own list
+  // holds for the key that sent them, as figures and names. "" for a key the
+  // list doesn't hold (unblocked since, or an address someone else wrote).
+  const shortDate = (ms) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const clock = (sec) => {
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const ss = String(sec % 60).padStart(2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+  };
+  function sentLine({ kind, id }) {
+    if (kind === "v" || kind === "p") {
+      const e = (kind === "v" ? !PLAYLIST_ID_RE.test(id) : PLAYLIST_ID_RE.test(id)) && blockIndex.videos.has(id) ? lastAppliedVideos[id] : null;
+      if (!e) return "";
+      const what = kind === "v" ? "video" : isMixId(id) ? "Mix" : "playlist";
+      return `Blocked ${what}: ${e.title || id}`;
+    }
+    if (kind === "c") {
+      const e = /^(UC[\w-]{22}|@[\w.\-%]+)$/.test(id) ? blockedEntryFor(id) : null;
+      if (!e) return "";
+      const name = e.name || handleText(e.handle || (id.charAt(0) === "@" ? id : "")) || id;
+      if (e.mode === CHANNEL_MODE.EXCEPT_WHITELIST) {
+        return e.blockOlderThanDays > 0 ? `${name}: videos over ${e.blockOlderThanDays} days` : `Video-only block: ${name}`;
+      }
+      return `Blocked channel: ${name}` + (e.until > 0 ? ` · until ${shortDate(e.until)}` : "");
+    }
+    if (kind === "k") {
+      const own = ((keywordRec && keywordRec.list) || []).some((k) => String((k && k.p) || "").trim() === id);
+      return own ? `Keyword: ${id}` : "";
+    }
+    if (kind === "l") {
+      const d = Number(id);
+      if (!Number.isInteger(d) || d <= 0) return "";
+      if (filterRec.durMinSec > 0 && d < filterRec.durMinSec) return `Length: ${clock(d)} < ${clock(filterRec.durMinSec)}`;
+      if (filterRec.durMaxSec > 0 && d > filterRec.durMaxSec) return `Length: ${clock(d)} > ${clock(filterRec.durMaxSec)}`;
+    }
+    return "";
+  }
+  const SENT_LINE_MS = 5000;
+  let sentShown = false;
+  function showSentLine() {
+    if (!sentHere || sentShown || !blocklistLoaded || !settingsLoaded) return;
+    if (!document.body) {
+      document.addEventListener("DOMContentLoaded", showSentLine, { once: true });
+      return;
+    }
+    sentShown = true;
+    const text = sentLine(sentHere);
+    if (text) showToast(text, null, SENT_LINE_MS);
   }
 
   function checkCurrentPageAndRedirect() {
@@ -3790,19 +3902,22 @@
     // A playlist blocked by its id, on its own page. (A video playing in it
     // is judged as itself: the list only names where it was started from.)
     if (path === "/playlist" && blockIndex.playlists.has(pageListId())) {
-      bounce();
+      bounce({ kind: "p", id: pageListId() });
       return;
     }
     const target = getCurrentPageTarget(true);
     if (target.channels.some((c) => isAllowlisted(c.key))) return; // allow-list wins
     const ageDays = blockIndex.anyAgeRule && target.videoId ? currentPageAgeDays(target.videoId) : null;
-    const blocked =
-      (target.videoId && blockIndex.videos.has(target.videoId)) ||
-      matchesFilter(target) ||
-      target.channels.some((c) => channelBlocks(blockedEntryFor(c.key), target.videoId, ageDays));
-    if (blocked) {
+    let why = null;
+    if (target.videoId && blockIndex.videos.has(target.videoId)) why = { kind: "v", id: target.videoId };
+    else why = filterWhy(target);
+    if (!why) {
+      const c = target.channels.find((c) => channelBlocks(blockedEntryFor(c.key), target.videoId, ageDays));
+      if (c) why = { kind: "c", id: c.key };
+    }
+    if (why) {
       dbg("bouncing off blocked page:", location.pathname, target.channels.map((c) => c.key).join(","));
-      bounce();
+      bounce(why);
       return;
     }
     // A player with no readable channel byline — /embed/<id> is the case that
@@ -3831,7 +3946,7 @@
       if (!still || still[1] !== videoId) return;
       if (channelBlocks(blockedEntryFor(res.channelKey), videoId, null)) {
         dbg("bouncing off blocked page (channel resolved via oEmbed):", res.channelKey);
-        bounce();
+        bounce({ kind: "c", id: res.channelKey });
       }
     });
   }
@@ -3846,7 +3961,7 @@
   // banner itself stays click-through; only the button takes the pointer.
   let toastEl = null;
   let toastTimer = 0;
-  function showToast(text, action) {
+  function showToast(text, action, ms) {
     if (!text || !document.body) return;
     if (!toastEl) {
       toastEl = document.createElement("bt-toast");
@@ -3897,7 +4012,7 @@
         if (toastEl && toastEl.parentNode) toastEl.remove();
         toastEl = null;
       }, 250);
-    }, action ? 7000 : 2600);
+    }, ms || (action ? 7000 : 2600));
   }
 
   // Best-effort age of the video on the current watch page, for the age-rule
@@ -4039,14 +4154,15 @@
     // Navigating straight to a channel's own page (no video involved) — an
     // EXCEPT_WHITELIST channel deliberately allows this, so channelBlocks()
     // is passed `null` for "no video", not `videoId`.
-    const blocked =
-      (videoId && blockIndex.videos.has(videoId)) ||
-      // A playlist's page is browse id VL<its id>.
-      (browseId && browseId.startsWith("VL") && blockIndex.playlists.has(browseId.slice(2))) ||
-      (browseId && channelBlocks(blockedEntryFor(browseId), null)) ||
-      (handleKey && channelBlocks(blockedEntryFor(handleKey), null));
+    let why = null;
+    if (videoId && blockIndex.videos.has(videoId)) why = { kind: "v", id: videoId };
+    // A playlist's page is browse id VL<its id>.
+    else if (browseId && browseId.startsWith("VL") && blockIndex.playlists.has(browseId.slice(2))) why = { kind: "p", id: browseId.slice(2) };
+    else if (browseId && channelBlocks(blockedEntryFor(browseId), null)) why = { kind: "c", id: browseId };
+    else if (handleKey && channelBlocks(blockedEntryFor(handleKey), null)) why = { kind: "c", id: handleKey };
 
-    if (blocked) {
+    if (why) {
+      noteSent(why);
       window.location.href = SAFE_LANDING_URL;
     }
   });

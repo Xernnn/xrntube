@@ -525,7 +525,7 @@ const DNR_CHANNEL_KEY_RE = /^(UC[\w-]{22}|@[\w.\-%]+)$/;
 // Where blocked content — and now the homepage and Shorts entirely — get
 // redirected to at the network layer, before YouTube renders anything. One
 // definition, in shared/constants.js, shared with content.js's own redirect.
-const { SAFE_LANDING_URL, PLAYLIST_ID_RE } = self.XrnTube;
+const { SAFE_LANDING_URL, PLAYLIST_ID_RE, sentHash } = self.XrnTube;
 
 async function getSettings() {
   const res = await chrome.storage.sync.get({ [SETTINGS_KEY]: null });
@@ -637,7 +637,8 @@ async function rebuildDnrRules(state) {
     addRules.push({
       id: DNR_RULE_ID_BASE_VIDEO + i,
       priority: 1,
-      action: { type: "redirect", redirect: { url: SAFE_LANDING_URL } },
+      // What sent you, for the line Subscriptions shows (sentHash()).
+      action: { type: "redirect", redirect: { url: SAFE_LANDING_URL + sentHash("v", id) } },
       condition: {
         // The same video is reachable as ?v=<id>, /shorts/<id>, /live/<id>,
         // /embed/<id> and /v/<id> — matching only "?v=" left the other four
@@ -670,7 +671,7 @@ async function rebuildDnrRules(state) {
     addRules.push({
       id: DNR_RULE_ID_BASE_CHANNEL + i,
       priority: 1,
-      action: { type: "redirect", redirect: { url: SAFE_LANDING_URL } },
+      action: { type: "redirect", redirect: { url: SAFE_LANDING_URL + sentHash("c", path.startsWith("/channel/") ? path.slice(9) : path.slice(1)) } },
       condition: {
         // `||` anchors the host (youtube.com, www., m.), `^` the end of the
         // key: a slash, a query or the end of the URL, never another letter,
