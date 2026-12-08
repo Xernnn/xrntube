@@ -23,11 +23,14 @@ Python file in `server/`).
 - A **channel's videos only** — keep the channel reachable, drop its uploads,
   and whitelist individual videos or recent uploads as exceptions.
 - A **single video**.
+- A **playlist** or a **Mix** (YouTube's own "Mix – …" and radio lists), by
+  its own id.
+- A channel **for 7 or 30 days**, after which it comes back by itself.
 - Anything whose **title matches a keyword or regex**.
 - Anything **shorter or longer** than a duration you set.
 
 Plus an optional site cleanup — Shorts, the home feed, the related-videos
-column, end-screen suggestions, sidebar clutter and more — as 39 individual
+column, end-screen suggestions, Mixes, sidebar clutter and more — as 40 individual
 switches you can turn off one by one.
 
 <p align="center">
@@ -87,13 +90,19 @@ To keep it installed, in Zen or a Firefox build that allows unsigned
 add-ons (Developer Edition, Nightly, unbranded builds):
 
 1. In `about:config`, set `xpinstall.signatures.required` to `false`.
-2. Run `npm run package` (it needs no `npm install`) and rename
-   `dist/xrntube-<version>.zip` to `xrntube-<version>.xpi`.
-3. `about:addons` → ⚙ → **Install Add-on From File…** → that file.
+2. With a sync server (2c below): `npm run release` publishes
+   `https://<your-server>/xrntube/update/xrntube.xpi` beside the phone's
+   `.crx`. Open that link in Zen and allow the install. That copy updates
+   itself: its manifest names the server's `updates.json`, which Zen reads
+   about once a day (**about:addons** → ⚙ → **Check for Updates** looks at
+   once), and every later `npm run release` reaches it.
+3. Without one: run `npm run package` (it needs no `npm install`), rename
+   `dist/xrntube-<version>.zip` to `xrntube-<version>.xpi`, then
+   `about:addons` → ⚙ → **Install Add-on From File…** → that file. That copy
+   doesn't update itself: install the next version's file the same way.
 
-An installed `.xpi` doesn't update itself: install the next version's file
-the same way. Release Firefox refuses unsigned files; sign the zip with an
-unlisted upload to addons.mozilla.org instead.
+Release Firefox refuses unsigned files; sign the zip with an unlisted upload
+to addons.mozilla.org instead.
 
 To try it without installing: `about:debugging` → **This Firefox** →
 **Load Temporary Add-on…** → `manifest.json` in the folder. Firefox drops a
@@ -103,7 +112,8 @@ folder's version changes.
 If the popup says **No access to YouTube**, click **Allow on YouTube**
 (Firefox can withhold an extension's site access, and it can be switched off
 in `about:addons` → xrntube → **Permissions**), then reload YouTube. The
-`.crx` self-update below is Chromium-only.
+`.crx` below is Chromium's; Zen's `.xpi` from the same release is step 2
+above.
 
 **2c. On your phone (Quetta or another Chromium browser with extensions)**
 
@@ -133,7 +143,9 @@ on fetches every new version from there by itself.
    it picks up your list.
 
 Options → **Sync** → **Updates** shows the version and where it updates
-from; **Check now** looks straight away instead of waiting the few hours the
+from; in Zen, **Check now** says whether a newer version is waiting (Zen has
+no call that installs it now: **Check for Updates** in about:addons does). On
+the phone, **Check now** looks straight away instead of waiting the few hours the
 browser takes on its own. xrntube also checks hourly by itself, reading your
 server's update file first and asking the browser only when there's a newer
 version, so a release usually reaches a phone within the hour. A copy loaded from a `.zip` (`npm run package`) also
@@ -184,7 +196,7 @@ Four ways, all equivalent:
 
 | where | how |
 |---|---|
-| **On a tile** | Click the tile's ⋮ (YouTube's own menu) → xrntube's options are at the bottom, under YouTube's: *Block this video*, *Block channel: X*, *Block all videos from X*. A banner confirms it, with an **Undo**. A tile with no ⋮ (a channel card in search) is blocked from the popup or by right-click |
+| **On a tile** | Click the tile's ⋮ (YouTube's own menu) → xrntube's options are at the bottom, under YouTube's: *Block this video*, *Block channel: X*, *Block X for [7 days] [30 days]*, *Block all videos from X*, and on a playlist or Mix tile *Block this playlist* / *Block this Mix*. A banner confirms it, with an **Undo**. A tile with no ⋮ (a channel card in search) is blocked from the popup or by right-click |
 | **Right-click** | Right-click a video or channel link (or anywhere on a watch page) → **xrntube: block this channel** / **block this video** |
 | **Toolbar popup** | On a video or channel page, click the xrntube toolbar icon — it lists the video and every channel it found (each channel of a collaboration, on the desktop site by name, on the phone by handle), with both block modes per channel (and an **Unblock** button for anything already blocked) |
 | **Options page** | Paste into the **Block something** box at the top of the Blocklist tab — `@handles`, `UC…` IDs, channel links, video links, several at once |
@@ -192,6 +204,20 @@ Four ways, all equivalent:
 A tile that credits several channels (YouTube's collaboration attribution)
 offers each one separately, so you can block the collaborator without the
 uploader.
+
+A channel blocked for 7 or 30 days is blocked in full until then, shows
+"until 11 Dec" on its row in the options page, and is then removed on every
+device by itself. Blocked again for good from anywhere, the end date goes.
+
+A playlist or Mix blocked by its id goes from every feed and search, and its
+own page sends you to Subscriptions; a video in it still plays on its own.
+They are listed with the videos in the options page, marked *Playlist* or
+*Mix*.
+
+Whenever xrntube sends you to Subscriptions off something blocked,
+Subscriptions names it for five seconds: *Blocked channel: X*, *Blocked
+video: …*, *Video-only block: X*, *X: videos over 30 days*, *Keyword: …* or
+*Length: 0:45 < 1:00*.
 
 Blocked by mistake? Unblock it from the popup, or press **Delete** on its row
 in the options page — the confirmation toast has an **Undo**, and **Recently
@@ -419,7 +445,7 @@ unpaired.
 ## What gets hidden (site cleanup)
 
 Separate from blocking, the **What gets hidden** tab turns off parts of
-YouTube itself — 39 switches in 8 groups, each one a single thing removed. All
+YouTube itself — 40 switches in 9 groups, each one a single thing removed. All
 are on by default except *Block embedded videos too*. A group's master switch
 flips its whole row.
 
@@ -436,6 +462,7 @@ searches both, and **Reset to defaults** puts every switch back.
 | group | switches |
 |---|---|
 | **Shorts** | shelves and tiles · the full-screen player · the Shorts tab on channels |
+| **Feeds and search** | Mixes: YouTube's "Mix – …", "My Mix" and radio tiles in the home feed, search and the related column (a Mix you are playing keeps its queue) |
 | **Home page and navigation** | skip the home feed (goes to Subscriptions) · point the logo at Subscriptions (a click goes straight there, no stop at the home feed) |
 | **Left sidebar** | Home · Shorts · Explore · More from YouTube · Report history · the small-print footer |
 | **Top bar** | Create (+) · Notifications bell · voice search · search autocomplete · account avatar until hovered |

@@ -523,7 +523,12 @@ and does four jobs of its own:
    page to the owner byline (`OWNER_BYLINE_SEL`) plus the uploader's own
    creator card (`CREATOR_CARD_SEL`), never the description, and `channelBlocks()`
    (which knows about whitelist exceptions) — redirecting to
-   `SAFE_LANDING_URL` (Subscriptions) if blocked. `yt-navigate-start` is
+   `SAFE_LANDING_URL` (Subscriptions) if blocked, handing what it bounced
+   off to the next page in sessionStorage (`noteSent()`); the network rules
+   put it in the landing address's fragment instead (`sentHash()`). The
+   landing page reads and removes both at document_start and shows one line
+   naming it (`showSentLine()`), only for a key the user's own list holds.
+   `yt-navigate-start` is
    also intercepted for an earlier bounce on exact video-ID matches and on
    navigating straight to a FULL-blocked channel's page.
 
@@ -563,7 +568,7 @@ and does four jobs of its own:
 Separately, `content/content.js` also enforces things that are **not**
 blocklist-driven. Each is gated on its own **feature toggle**, and the
 toggles are a two-level tree (`SETTING_GROUPS` in `shared/constants.js`):
-eight groups, and **one leaf per thing removed** — 39 of them. Only leaves are
+nine groups, and **one leaf per thing removed** — 40 of them. Only leaves are
 stored (flat, in `chrome.storage.sync` under `SETTINGS_KEY` / `bt_settings`).
 All default `true` **except `blockInEmbeds`**, which ships off because it is
 the only leaf that affects sites other than YouTube; a leaf opts out with
@@ -973,8 +978,8 @@ and clicking it writes every leaf in that group. No group state is stored, so
 a master can never claim a group is on while a leaf inside it is off.
 `#settings-search` filters by group and item text. Writes land in
 `bt_settings` on every flip; it live-updates from `chrome.storage.onChanged`.
-**Count contract:** `#settings-list .switch` is exactly the leaves (39, of
-which 38 are checked by default) —
+**Count contract:** `#settings-list .switch` is exactly the leaves (40, of
+which 39 are checked by default) —
 masters use `.group-toggle` precisely so they don't inflate it. Each switch
 carries **`data-key="<setting>"`** and every test must select through it —
 `nth(11)` and hand-maintained mirrors of the settings order are how adding a
@@ -1004,7 +1009,7 @@ Holds the message-type enum, the storage keys (`STORAGE.BLOCKLIST_KEY`,
 `TOMBSTONE_KEY` / `TOMBSTONE_TTL_MS`, `SYNC_KEY`, `SYNC_BASE_KEY`), the sync timing block
 (`SYNC.*` — poll period, push debounce), and the feature-toggle
 contract — `SETTINGS_KEY` = `bt_settings`, `SETTING_GROUPS` (the two-level
-toggle tree), `DEFAULT_SETTINGS` (39 leaf booleans derived from the tree —
+toggle tree), `DEFAULT_SETTINGS` (40 leaf booleans derived from the tree —
 all `true` bar the opt-in `blockInEmbeds`), `LEGACY_SETTING_MAP` and
 `resolveSettings()`. Loaded as a plain script
 everywhere (`importScripts` in the service worker, `<script src>` in HTML

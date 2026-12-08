@@ -19,7 +19,7 @@ builds: `{ v, channels, videos, tombstones, keywords, allowlist, settings }`.
 | `GET /history` | the earlier copies kept, newest first: `{ items: [{ name, version, updated, channels, videos, keywords, allowlist }] }` |
 | `GET /history/<name>` | one of them, as `GET /state` would have returned it then |
 | `GET /download/<file>` | a file from `<data>/downloads` — the packed extension, for a phone to fetch |
-| `GET /update/<file>` | **no login**: `updates.xml` or a `.crx` from `<data>/update` — what a browser's own extension updater polls (see below) |
+| `GET /update/<file>` | **no login**: `updates.xml` or a `.crx`, `updates.json` or an `.xpi`, from `<data>/update` — what a browser's own extension updater polls (see below) |
 | `GET /health` | `ok`, no login (for monitoring) |
 | `HEAD` on any `GET` above | the same answer without its body |
 
@@ -172,7 +172,7 @@ The phone runs the extension from a signed `.crx` whose manifest has an
 that every few hours (sooner from options → Sync → **Check now**) and
 installs whatever newer version it names. That poll carries no login — a
 browser's extension updater can't send one — so `/update/` is the one public
-path, and it serves only `*.xml` and `*.crx` files: the extension's own code,
+path, and it serves only `*.xml`, `*.crx`, `*.json` and `*.xpi` files: the extension's own code,
 the same for every user. No blocklist ever goes there.
 
 `npm run release` (`scripts/package.mjs --release`) publishes a version:
@@ -194,11 +194,24 @@ the same for every user. No blocklist ever goes there.
    bumping it would hand every browser older code under a newer number
    (`releaseVersion()` in `scripts/crx.mjs`);
 4. signs `dist/xrntube-<version>.crx` (the zip plus that `update_url`) and
-   writes `dist/updates.xml`;
-5. over ssh, puts the `.crx` (as itself and as `xrntube.crx`, the link a new
-   install starts from) into `<data>/update/`, then `updates.xml`, each moved
-   into place whole, and removes older `.crx` files;
-6. reads `updates.xml` back through the public address to confirm.
+   writes `dist/updates.xml`; and builds Zen's `dist/xrntube-<version>.xpi`
+   (the zip plus `browser_specific_settings.gecko.update_url` naming
+   `updates.json`) and `dist/updates.json` (Mozilla's format: the add-on id,
+   the version, the `.xpi`'s link and its sha256);
+5. over ssh, puts the `.crx` and the `.xpi` (each as itself and as
+   `xrntube.crx` / `xrntube.xpi`, the links a new install starts from) into
+   `<data>/update/`, then `updates.json` and `updates.xml`, each moved into
+   place whole, and removes older `.crx` and `.xpi` files;
+6. reads `updates.xml` and `updates.json` back through the public address
+   to confirm. A server older than the `.xpi` (it answers `updates.json`
+   404) stops the release here, after the `.crx` is out: deploy the server
+   first.
+
+Zen polls `updates.json` about once a day with
+`xpinstall.signatures.required=false`, so the unsigned `.xpi` is taken. A
+copy installed from `npm run package`'s zip names no `update_url` and never
+updates; install `…/update/xrntube.xpi` once (same add-on id, so its storage
+and Sync login stay) and it does from then on.
 
 **The key is the extension's identity.** Its ID is derived from the key, and
 a browser only accepts an update signed by the key it installed. Lose it and
