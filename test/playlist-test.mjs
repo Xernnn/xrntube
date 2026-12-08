@@ -13,6 +13,8 @@ import { chromium } from "playwright";
 //   - the playlist's own page sends you to Subscriptions
 //   - the options page lists them as Playlist / Mix, linking the list; the
 //     popup's video count leaves them out
+//   - the Mixes switch (on by default; off for the part above) hides every
+//     Mix tile, and keeps playlists, videos and a playing Mix's queue
 //
 // The JSON filter's half is datalayer-test's (15b).
 
@@ -81,7 +83,12 @@ const shown = (p, sel) => p.evaluate((s) => {
   return !!el && getComputedStyle(el).display !== "none";
 }, sel);
 
+const setSwitch = (on) => sw.evaluate((v) => chrome.storage.sync.set({ bt_settings: { hideMixes: v } }), on);
+
 try {
+  // The Mixes switch is on by default, and would take the Mix tile away
+  // before its ⋮ could be tapped.
+  await setSwitch(false);
   const p = await ctx.newPage();
   await p.goto("https://www.youtube.com/results?search_query=x");
   await p.waitForTimeout(1500);
@@ -165,6 +172,38 @@ try {
     return Object.keys(s.bt_blocklist.videos).length;
   });
   refused === 2 ? ok("nothing else was stored") : fail("stored: " + refused);
+
+  // ---- the Mixes switch ----
+  await sw.evaluate(() => chrome.storage.local.set({ bt_blocklist: { channels: {}, videos: {} }, bt_tombstones: {} }));
+  await setSwitch(true);
+  const page = `<!doctype html><html><body><ytd-app><div id="contents">
+    <ytd-rich-item-renderer id="m1"><yt-lockup-view-model><a href="/watch?v=aaaaaaaaaaa&list=RDaaaaaaaaaaa&start_radio=1">Mix – A</a></yt-lockup-view-model></ytd-rich-item-renderer>
+    <yt-lockup-view-model id="m2"><a href="/watch?v=bbbbbbbbbbb&list=RDCLAK5uy_radio000000000000000000000&index=1">Radio</a></yt-lockup-view-model>
+    <ytd-compact-radio-renderer id="m3"><a href="/watch?v=ccccccccccc&list=RDccccccccccc">Mix – C</a></ytd-compact-radio-renderer>
+    <yt-lockup-view-model id="pl"><a href="/watch?v=ddddddddddd&list=PLkeptplaylist00000000000000000ab">Season 2</a></yt-lockup-view-model>
+    <yt-lockup-view-model id="v"><a href="/watch?v=eeeeeeeeeee">A video</a></yt-lockup-view-model>
+  </div>
+  <ytd-playlist-panel-video-renderer id="row"><a href="/watch?v=fffffffffff&list=RDaaaaaaaaaaa&index=2">Song 2</a></ytd-playlist-panel-video-renderer>
+  </ytd-app></body></html>`;
+  await ctx.unroute(/^https:\/\/(www|m)\.youtube\.com\//);
+  await ctx.route(/^https:\/\/(www|m)\.youtube\.com\//, (route) =>
+    route.request().resourceType() === "document"
+      ? route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: page })
+      : route.fulfill({ status: 404, body: "" })
+  );
+  await p.goto("https://www.youtube.com/watch?v=aaaaaaaaaaa&list=RDaaaaaaaaaaa");
+  await p.waitForTimeout(1500);
+  const seen = {};
+  for (const id of ["m1", "m2", "m3", "pl", "v", "row"]) seen[id] = await shown(p, "#" + id);
+  !seen.m1 && !seen.m2 && !seen.m3 && seen.pl && seen.v && seen.row
+    ? ok("the Mixes switch hides Mix and radio tiles (lockup, grid cell, radio renderer), and keeps a playlist, a video and the playing Mix's queue")
+    : fail("Mixes switch: " + JSON.stringify(seen));
+  await setSwitch(false);
+  await p.reload();
+  await p.waitForTimeout(1500);
+  const off = [];
+  for (const id of ["m1", "m2", "m3"]) if (await shown(p, "#" + id)) off.push(id);
+  off.length === 3 ? ok("switched off, they stay") : fail("switched off, shown: " + JSON.stringify(off));
 } catch (e) {
   fail(e.stack || String(e));
 } finally {

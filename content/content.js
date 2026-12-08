@@ -565,6 +565,16 @@
       .ytp-ce-expanding-image,
       .ytp-cards-teaser
         { display: none !important; }`,
+    // A Mix tile's own link is /watch?v=<first>&list=RD…&start_radio=1. Not
+    // a row of a list (the queue beside a playing Mix): those tags aren't
+    // here. The scrub below catches a Mix tile this misses, by its RD… id.
+    hideMixes: `
+      ytd-radio-renderer,
+      ytd-compact-radio-renderer,
+      ytm-radio-renderer,
+      ytm-compact-radio-renderer,
+      :is(ytd-rich-item-renderer, ytm-rich-item-renderer, yt-lockup-view-model, ytd-video-renderer, ytd-compact-video-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer):has(a[href*="list=RD"][href*="start_radio=1"])
+        { display: none !important; }`,
     shortsFeedTiles: `
       ytd-reel-shelf-renderer,
       ytm-reel-shelf-renderer,
@@ -2257,6 +2267,14 @@
       return;
     }
     const info = extractInfo(el);
+    if (settings.hideMixes && info && info.isMix) {
+      const shelf = findShelfAncestor(el);
+      dbg("removed", el.tagName.toLowerCase(), "— Mix");
+      noteSwitchHidden(1, "Mixes");
+      el.remove();
+      if (shelf) scheduleShelfPrune(shelf);
+      return;
+    }
     const reason = blockReason(info);
     if (reason) {
       const shelf = findShelfAncestor(el);

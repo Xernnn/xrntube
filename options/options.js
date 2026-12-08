@@ -2167,7 +2167,8 @@ function buildSettingsMap() {
             "xm-col",
             spot("hideSearchSuggestions", "Suggestions"),
             spot("redirectHomepage", "Home feed", "xm-grow"),
-            spot("shortsFeedTiles", "Shorts tiles", "xm-grow")
+            spot("shortsFeedTiles", "Shorts tiles", "xm-grow"),
+            spot("hideMixes", "Mixes", "xm-grow")
           )
         )
       ),
