@@ -525,7 +525,7 @@ const DNR_CHANNEL_KEY_RE = /^(UC[\w-]{22}|@[\w.\-%]+)$/;
 // Where blocked content — and now the homepage and Shorts entirely — get
 // redirected to at the network layer, before YouTube renders anything. One
 // definition, in shared/constants.js, shared with content.js's own redirect.
-const { SAFE_LANDING_URL } = self.XrnTube;
+const { SAFE_LANDING_URL, PLAYLIST_ID_RE } = self.XrnTube;
 
 async function getSettings() {
   const res = await chrome.storage.sync.get({ [SETTINGS_KEY]: null });
@@ -1360,6 +1360,8 @@ const FROM_WEB_PAGES = new Set([
   MSG.UNBLOCK_CHANNEL,
   MSG.BLOCK_VIDEO,
   MSG.UNBLOCK_VIDEO,
+  MSG.BLOCK_PLAYLIST,
+  MSG.UNBLOCK_PLAYLIST,
   MSG.RESOLVE_VIDEO_CHANNEL
 ]);
 function fromExtensionPage(sender) {
@@ -1375,7 +1377,9 @@ const WEB_ID_RE = {
   [MSG.BLOCK_CHANNEL]: DNR_CHANNEL_KEY_RE,
   [MSG.UNBLOCK_CHANNEL]: DNR_CHANNEL_KEY_RE,
   [MSG.BLOCK_VIDEO]: DNR_VIDEO_ID_RE,
-  [MSG.UNBLOCK_VIDEO]: DNR_VIDEO_ID_RE
+  [MSG.UNBLOCK_VIDEO]: DNR_VIDEO_ID_RE,
+  [MSG.BLOCK_PLAYLIST]: PLAYLIST_ID_RE,
+  [MSG.UNBLOCK_PLAYLIST]: PLAYLIST_ID_RE
 };
 const webIdOk = (msg) =>
   msg.type === MSG.EMBED_BLOCKED
@@ -1513,6 +1517,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const state = await addEntry("video", msg.id, msg.title);
           await broadcastUpdate(state);
           sendResponse({ ok: true });
+          break;
+        }
+        case MSG.BLOCK_PLAYLIST: {
+          // In the `videos` map under its own id (see PLAYLIST_ID_RE): it
+          // syncs, undoes and restores as a video does.
+          const state = await addEntry("video", msg.id, typeof msg.title === "string" ? msg.title.slice(0, 300) : "");
+          await broadcastUpdate(state);
+          sendResponse({ ok: true });
+          break;
+        }
+        case MSG.UNBLOCK_PLAYLIST: {
+          const state = await removeEntry("video", msg.id);
+          await broadcastUpdate(state);
+          sendResponse({ ok: true, undoTs: state.undoTs });
           break;
         }
         case MSG.UNBLOCK_CHANNEL: {
@@ -1745,7 +1763,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         case MSG.GET_COUNTS: {
           const state = await loadAll();
-          sendResponse({ ok: true, channels: Object.keys(state.channels).length, videos: Object.keys(state.videos).length });
+          // Videos only: a playlist blocked by its id is in the same map.
+          const videos = Object.keys(state.videos).filter((id) => !PLAYLIST_ID_RE.test(id)).length;
+          sendResponse({ ok: true, channels: Object.keys(state.channels).length, videos, playlists: Object.keys(state.videos).length - videos });
           break;
         }
         case MSG.EMBED_BLOCKED: {

@@ -97,8 +97,24 @@ self.XrnTube.MSG = {
   // DISALLOW_CHANNEL removes it. Stored in chrome.storage.local under
   // ALLOWLIST_KEY and carried in the GET_BLOCKLIST / BLOCKLIST_UPDATED payload.
   ALLOW_CHANNEL: "ALLOW_CHANNEL",
-  DISALLOW_CHANNEL: "DISALLOW_CHANNEL"
+  DISALLOW_CHANNEL: "DISALLOW_CHANNEL",
+  // A playlist or a Mix, blocked by its own id from a tile's ⋮ (PLAYLIST_ID_RE
+  // below). Stored in the blocklist's `videos` map, keyed by that id.
+  BLOCK_PLAYLIST: "BLOCK_PLAYLIST",
+  UNBLOCK_PLAYLIST: "UNBLOCK_PLAYLIST"
 };
+
+// A playlist's id, as a `list=` link carries it: two capitals for its kind
+// (PL a user's, UU an uploads list, OL an album, RD a Mix or radio) and at
+// least ten more. A blocked one is kept in the blocklist's `videos` map under
+// that id: a video id is exactly 11 characters, so the two never meet, and a
+// version from before playlists keeps such an entry and syncs it as it does a
+// video it never sees (no video tile, link or rule carries a 12+ character
+// id), so nothing is lost through it.
+self.XrnTube.PLAYLIST_ID_RE = /^[A-Z]{2}[\w-]{10,62}$/;
+// A Mix ("Mix – Lofi", "My Mix") and YouTube's radio lists: made by YouTube,
+// owned by nobody, and every one of their ids starts RD.
+self.XrnTube.isMixId = (id) => typeof id === "string" && id.startsWith("RD") && self.XrnTube.PLAYLIST_ID_RE.test(id);
 
 // FULL: nothing from this channel exists anymore — its own page, videos, and
 // playlists are all redirected/removed.

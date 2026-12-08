@@ -155,6 +155,8 @@ self.XrnTube = self.XrnTube || {};
       byHandle,
       byUcid,
       videos: new Set(Object.keys(bl.videos || {})),
+      // The playlists and Mixes blocked by their own id, kept in `videos`.
+      playlists: new Set(Object.keys(bl.videos || {}).filter((id) => self.XrnTube.PLAYLIST_ID_RE.test(id))),
       allow: new Set(Object.keys(bl.allowlist || {}).map((k) => (k[0] === "@" ? k.toLowerCase() : k))),
       // True when at least one blocked channel carries `blockOlderThanDays`.
       // Gates the per-item publish-date parsing so the common case pays
@@ -244,6 +246,7 @@ self.XrnTube = self.XrnTube || {};
   // see. `item` is a plain object; every field is optional, and a field the
   // caller couldn't read must be null/undefined rather than a guess:
   //   videoId, videoTitle, durationSec, ageDays, isPlaylist, isShort,
+  //   playlistId (a playlist or Mix tile's own `list=` id),
   //   channelKeys (iterable of "UC…" / "@handle"),
   //   onSubsFeed (the thing is on the Subscriptions feed — where, not what),
   //   watchedPct (0–100, how much of it you've watched; null = none shown),
@@ -266,6 +269,7 @@ self.XrnTube = self.XrnTube || {};
     for (const key of keys) if (isAllowedKey(idx, key)) return null;
 
     if (item.videoId && idx.videos.has(item.videoId)) return "blocked video id";
+    if (item.playlistId && idx.playlists.has(item.playlistId)) return "blocked playlist id";
     if (item.videoId && item.videoTitle && f.matchers.some((r) => r.test(item.videoTitle))) {
       return `keyword match: "${String(item.videoTitle).slice(0, 60)}"`;
     }
