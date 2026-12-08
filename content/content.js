@@ -67,7 +67,7 @@
   // Where blocked content — and now Home and Shorts entirely — get sent
   // instead. One definition, in shared/constants.js, shared with the DNR
   // rules background.js builds against the same URL.
-  const { SAFE_LANDING_URL, SNOOZE_DAYS } = self.XrnTube;
+  const { SAFE_LANDING_URL, SNOOZE_DAYS, PLAYLIST_ID_RE, isMixId } = self.XrnTube;
 
   // User-configurable feature toggles (options page). Every non-blocklist
   // behaviour — Shorts removal, homepage redirect, sidebar/masthead cleanup,
@@ -669,6 +669,26 @@
   const PLAYLIST_LINK_SEL =
     'a[href*="/playlist?list="], a[href*="&list=PL"], a[href*="?list=PL"], a[href*="&list=UU"], a[href*="?list=UU"], a[href*="&list=OL"], a[href*="&list=FL"]';
 
+  // A tile's own playlist: the `list=` id its links carry (a Mix's is RD…).
+  // A row of a list — the queue beside a playing playlist or Mix, or a
+  // /playlist page's rows — carries that list's id too, and is a video in
+  // it, never the list: so not those tags, and never the list this page is
+  // playing. A Mix tile is told apart by this alone: its links are
+  // `/watch?v=<first>&list=RD…&start_radio=1`, a video link like any other.
+  const LIST_ID_RE = /[?&]list=([\w-]+)/;
+  const PLAYLIST_ROW_TAGS =
+    "ytd-playlist-panel-video-renderer, ytm-playlist-panel-video-renderer, ytd-playlist-video-renderer, ytm-playlist-video-renderer";
+  const pageListId = () => (location.search.match(LIST_ID_RE) || [])[1] || null;
+  function tileListId(el) {
+    if (el.matches && el.matches(PLAYLIST_ROW_TAGS)) return null;
+    const playing = pageListId();
+    for (const a of el.querySelectorAll('a[href*="list="]')) {
+      const m = (a.getAttribute("href") || "").match(LIST_ID_RE);
+      if (m && PLAYLIST_ID_RE.test(m[1]) && m[1] !== playing) return m[1];
+    }
+    return null;
+  }
+
   // Tiles that are *about a channel* rather than about a video that has an
   // uploader. Two things key off this:
   //   - their whole subtree is the byline (see tileChannels());
@@ -827,9 +847,13 @@
         inner.push(channelLink);
       }
     }
+    const lists = [];
     for (const [id] of newestFirst(videos, INSTANT_HIDE_MAX_VIDEOS)) {
       const esc = cssStringEscape(id);
-      inner.push(`a[href*="v=${esc}"]`, `a[href*="/shorts/${esc}"]`);
+      // A playlist or Mix blocked by its id: a tile linking that list, but
+      // not a row of it (see tileListId()).
+      if (PLAYLIST_ID_RE.test(id)) lists.push(`a[href*="list=${esc}&"]`, `a[href$="list=${esc}"]`);
+      else inner.push(`a[href*="v=${esc}"]`, `a[href*="/shorts/${esc}"]`);
     }
 
     const rules = [];
@@ -841,6 +865,9 @@
       );
     }
     exceptRules.forEach((sel) => rules.push(`${sel} { display: none !important; }`));
+    if (lists.length) {
+      rules.push(`:is(${RENDERER_SELECTOR},${LOCKUP_SELECTOR}):not(${PLAYLIST_ROW_TAGS}):has(${lists.join(",")}) { display: none !important; }`);
+    }
 
     lastAppliedChannels = channels;
     lastAppliedVideos = videos;
@@ -1366,6 +1393,7 @@
         durationSec: it.lengthText ? parseDurationSec(it.lengthText) : null,
         ageDays,
         isPlaylist: !!it.isPlaylist,
+        playlistId: it.isPlaylist && PLAYLIST_ID_RE.test(it.playlistId || "") ? it.playlistId : null,
         isShort: !!it.isShort,
         channelKeys: keys,
         onSubsFeed,
@@ -1663,8 +1691,19 @@
     // filter tells the two apart properly, by `contentType`; this is the
     // DOM's best available signal and it agrees with it on every shape seen
     // live.
+    //
+    // A Mix is a playlist too, and no video: its first video's link is only
+    // where a click starts it. The JSON filter, which reads a Mix lockup's
+    // `contentId` as an RD… playlist id, judges it the same way.
+    const listId = isChannelCard ? null : tileListId(el);
+    const isMix = isMixId(listId);
+    if (isMix) {
+      videoId = null;
+      videoTitle = "";
+    }
     const isPlaylist =
-      !isChannelCard && ((el.matches && el.matches(PLAYLIST_TILE_TAGS)) || !!el.querySelector(PLAYLIST_LINK_SEL));
+      !isChannelCard && (isMix || (el.matches && el.matches(PLAYLIST_TILE_TAGS)) || !!el.querySelector(PLAYLIST_LINK_SEL));
+    const playlistId = isPlaylist ? listId : null;
     if (!videoId && channels.size === 0 && !isPlaylist) return null;
     // Only bother reading the tile's publish text / duration when a blocked
     // channel has an age rule (or this is the Subscriptions feed and it has
@@ -1681,7 +1720,15 @@
     const isShort = !!videoId && !!(el.querySelector('a[href*="/shorts/"]') || (el.matches && el.matches(SHORTS_ITEM_SELECTOR)));
     const watchedPct = subsFeed && filterRec.subsHideWatched ? tileWatchedPct(el) : null;
     const isUpcoming = subsFeed && filterRec.subsHideUpcoming && tileUpcoming(el);
-    return { videoId, videoTitle, channels, ageDays, durationSec, isPlaylist, isShort, onSubsFeed: subsFeed, watchedPct, isUpcoming };
+    return { videoId, videoTitle, channels, ageDays, durationSec, isPlaylist, playlistId, isMix, isShort, onSubsFeed: subsFeed, watchedPct, isUpcoming };
+  }
+
+  // What the ⋮ row and the Undo toast call a playlist tile: its title line.
+  function tilePlaylistTitle(el) {
+    const t = el.querySelector(
+      "#video-title, h3 a, h3, .yt-lockup-metadata-view-model-wiz__title, [class*='LockupMetadataViewModelTitle'], .compact-media-item-headline"
+    );
+    return t ? (t.getAttribute("title") || t.textContent || "").trim().slice(0, 300) : "";
   }
 
   // Why a tile is blocked, as a short string — null if it isn't. "Blocked"
@@ -1704,6 +1751,7 @@
         durationSec: info.durationSec,
         ageDays: info.ageDays,
         isPlaylist: info.isPlaylist,
+        playlistId: info.playlistId,
         isShort: info.isShort,
         channelKeys: info.channels.keys(),
         onSubsFeed: info.onSubsFeed,
@@ -1907,6 +1955,17 @@
   // and either mode can be applied to any one of them).
   function tileMenuRows(info) {
     const rows = [];
+    // A playlist or Mix by its own id: a Mix has no owner to block, and a
+    // playlist's owner may be someone you otherwise watch.
+    if (info.playlistId) {
+      const what = info.isMix ? "Mix" : "playlist";
+      rows.push({
+        text: `Block this ${what}`,
+        block: { type: MSG.BLOCK_PLAYLIST, id: info.playlistId, title: info.playlistTitle || "" },
+        unblock: { type: MSG.UNBLOCK_PLAYLIST, id: info.playlistId },
+        done: info.isMix ? "Mix blocked." : "Playlist blocked."
+      });
+    }
     if (info.videoId) {
       rows.push({
         text: "Block this video",
@@ -2146,7 +2205,8 @@
       const key = hookUploaders.get(info.videoId);
       if (key) info.channels.set(key, "");
     }
-    if (!info || (!info.videoId && !info.channels.size)) return;
+    if (!info || (!info.videoId && !info.channels.size && !info.playlistId)) return;
+    if (info.playlistId) info.playlistTitle = tilePlaylistTitle(tile);
     tileMenuFor = { tile, info, at: performance.now(), sec: null };
     tendTileMenu();
   }
@@ -3709,6 +3769,12 @@
     }
 
     if (!blocklistLoaded) return;
+    // A playlist blocked by its id, on its own page. (A video playing in it
+    // is judged as itself: the list only names where it was started from.)
+    if (path === "/playlist" && blockIndex.playlists.has(pageListId())) {
+      bounce();
+      return;
+    }
     const target = getCurrentPageTarget(true);
     if (target.channels.some((c) => isAllowlisted(c.key))) return; // allow-list wins
     const ageDays = blockIndex.anyAgeRule && target.videoId ? currentPageAgeDays(target.videoId) : null;
@@ -3957,6 +4023,8 @@
     // is passed `null` for "no video", not `videoId`.
     const blocked =
       (videoId && blockIndex.videos.has(videoId)) ||
+      // A playlist's page is browse id VL<its id>.
+      (browseId && browseId.startsWith("VL") && blockIndex.playlists.has(browseId.slice(2))) ||
       (browseId && channelBlocks(blockedEntryFor(browseId), null)) ||
       (handleKey && channelBlocks(blockedEntryFor(handleKey), null));
 
