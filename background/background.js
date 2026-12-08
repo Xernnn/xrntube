@@ -232,7 +232,9 @@ async function endSnoozes() {
 
 // The alarm for the next snooze to end, or none. Set on every change to the
 // list (broadcastUpdate), so a snooze that arrived by sync is timed too.
-function scheduleSnoozeEnd(state) {
+// Async so it always answers a promise: Firefox's alarms.create() returns
+// nothing, and broadcastUpdate's .catch() on that threw after every block.
+async function scheduleSnoozeEnd(state) {
   let next = Infinity;
   for (const e of Object.values(state.channels || {})) {
     const until = Number(e && e.until) || 0;
