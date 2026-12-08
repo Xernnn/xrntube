@@ -270,6 +270,16 @@ self.XrnTube.SETTING_GROUPS = [
     ]
   },
   {
+    id: "feeds",
+    label: "Feeds and search",
+    desc: "",
+    items: [
+      // YouTube's own lists (RD… ids, see isMixId): in the home feed, search
+      // and the related column. A Mix you are playing keeps its queue.
+      { key: "hideMixes", label: "Mixes", desc: "" }
+    ]
+  },
+  {
     id: "nav",
     label: "Home page and navigation",
     desc: "Where YouTube sends you by default.",
