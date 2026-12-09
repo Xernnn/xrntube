@@ -67,7 +67,52 @@
   // Where blocked content — and now Home and Shorts entirely — get sent
   // instead. One definition, in shared/constants.js, shared with the DNR
   // rules background.js builds against the same URL.
-  const { SAFE_LANDING_URL } = self.XrnTube;
+  const { SAFE_LANDING_URL, SNOOZE_DAYS, PLAYLIST_ID_RE, isMixId, handleText } = self.XrnTube;
+
+  // ---------- "why was I sent here?" ----------
+  // A bounce off blocked content lands on Subscriptions, which then names what
+  // sent you for a few seconds (showSentLine()). What it was travels two ways:
+  //   - background.js's network rules can only put it in the address they
+  //     redirect to: the fragment sentHash() makes;
+  //   - this script's own bounces keep it in the tab's sessionStorage, for
+  //     the next page: a fragment can't carry these, since setting one on
+  //     the page you're already on (Subscriptions, when a tile there leads
+  //     to a blocked video) only changes the fragment and reloads nothing.
+  // Both are read and taken away here, at document_start, before YouTube's
+  // own scripts run. Each names only a key; the line says what the user's
+  // own list holds for it, or nothing, so an address someone else wrote can't
+  // put words of its own on the page.
+  const SENT_KEY = "xrntube-sent";
+  const SENT_MAX_AGE_MS = 20000;
+  let sentHere = null; // { kind, id }
+  {
+    const m = location.hash.match(/^#xrntube-sent=([vpc])\.(.{1,400})$/);
+    if (m) {
+      try {
+        sentHere = { kind: m[1], id: decodeURIComponent(m[2]) };
+      } catch {}
+      try {
+        history.replaceState(history.state, "", location.pathname + location.search);
+      } catch {}
+    }
+    try {
+      const raw = sessionStorage.getItem(SENT_KEY);
+      if (raw) {
+        sessionStorage.removeItem(SENT_KEY);
+        const s = JSON.parse(raw);
+        const fresh = s && Date.now() - Number(s.at) < SENT_MAX_AGE_MS;
+        if (!sentHere && fresh && /^[vpckl]$/.test(s.kind) && typeof s.id === "string") sentHere = { kind: s.kind, id: s.id };
+      }
+    } catch {}
+    if (location.pathname !== new URL(SAFE_LANDING_URL).pathname) sentHere = null;
+  }
+  // Before one of this script's bounces: what it bounces off.
+  function noteSent(why) {
+    if (!why || !why.kind) return;
+    try {
+      sessionStorage.setItem(SENT_KEY, JSON.stringify({ kind: why.kind, id: String(why.id), at: Date.now() }));
+    } catch {}
+  }
 
   // User-configurable feature toggles (options page). Every non-blocklist
   // behaviour — Shorts removal, homepage redirect, sidebar/masthead cleanup,
@@ -565,6 +610,16 @@
       .ytp-ce-expanding-image,
       .ytp-cards-teaser
         { display: none !important; }`,
+    // A Mix tile's own link is /watch?v=<first>&list=RD…&start_radio=1. Not
+    // a row of a list (the queue beside a playing Mix): those tags aren't
+    // here. The scrub below catches a Mix tile this misses, by its RD… id.
+    hideMixes: `
+      ytd-radio-renderer,
+      ytd-compact-radio-renderer,
+      ytm-radio-renderer,
+      ytm-compact-radio-renderer,
+      :is(ytd-rich-item-renderer, ytm-rich-item-renderer, yt-lockup-view-model, ytd-video-renderer, ytd-compact-video-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer):has(a[href*="list=RD"][href*="start_radio=1"])
+        { display: none !important; }`,
     shortsFeedTiles: `
       ytd-reel-shelf-renderer,
       ytm-reel-shelf-renderer,
@@ -668,6 +723,26 @@
   ].join(",");
   const PLAYLIST_LINK_SEL =
     'a[href*="/playlist?list="], a[href*="&list=PL"], a[href*="?list=PL"], a[href*="&list=UU"], a[href*="?list=UU"], a[href*="&list=OL"], a[href*="&list=FL"]';
+
+  // A tile's own playlist: the `list=` id its links carry (a Mix's is RD…).
+  // A row of a list — the queue beside a playing playlist or Mix, or a
+  // /playlist page's rows — carries that list's id too, and is a video in
+  // it, never the list: so not those tags, and never the list this page is
+  // playing. A Mix tile is told apart by this alone: its links are
+  // `/watch?v=<first>&list=RD…&start_radio=1`, a video link like any other.
+  const LIST_ID_RE = /[?&]list=([\w-]+)/;
+  const PLAYLIST_ROW_TAGS =
+    "ytd-playlist-panel-video-renderer, ytm-playlist-panel-video-renderer, ytd-playlist-video-renderer, ytm-playlist-video-renderer";
+  const pageListId = () => (location.search.match(LIST_ID_RE) || [])[1] || null;
+  function tileListId(el) {
+    if (el.matches && el.matches(PLAYLIST_ROW_TAGS)) return null;
+    const playing = pageListId();
+    for (const a of el.querySelectorAll('a[href*="list="]')) {
+      const m = (a.getAttribute("href") || "").match(LIST_ID_RE);
+      if (m && PLAYLIST_ID_RE.test(m[1]) && m[1] !== playing) return m[1];
+    }
+    return null;
+  }
 
   // Tiles that are *about a channel* rather than about a video that has an
   // uploader. Two things key off this:
@@ -827,9 +902,13 @@
         inner.push(channelLink);
       }
     }
+    const lists = [];
     for (const [id] of newestFirst(videos, INSTANT_HIDE_MAX_VIDEOS)) {
       const esc = cssStringEscape(id);
-      inner.push(`a[href*="v=${esc}"]`, `a[href*="/shorts/${esc}"]`);
+      // A playlist or Mix blocked by its id: a tile linking that list, but
+      // not a row of it (see tileListId()).
+      if (PLAYLIST_ID_RE.test(id)) lists.push(`a[href*="list=${esc}&"]`, `a[href$="list=${esc}"]`);
+      else inner.push(`a[href*="v=${esc}"]`, `a[href*="/shorts/${esc}"]`);
     }
 
     const rules = [];
@@ -841,6 +920,9 @@
       );
     }
     exceptRules.forEach((sel) => rules.push(`${sel} { display: none !important; }`));
+    if (lists.length) {
+      rules.push(`:is(${RENDERER_SELECTOR},${LOCKUP_SELECTOR}):not(${PLAYLIST_ROW_TAGS}):has(${lists.join(",")}) { display: none !important; }`);
+    }
 
     lastAppliedChannels = channels;
     lastAppliedVideos = videos;
@@ -1366,6 +1448,7 @@
         durationSec: it.lengthText ? parseDurationSec(it.lengthText) : null,
         ageDays,
         isPlaylist: !!it.isPlaylist,
+        playlistId: it.isPlaylist && PLAYLIST_ID_RE.test(it.playlistId || "") ? it.playlistId : null,
         isShort: !!it.isShort,
         channelKeys: keys,
         onSubsFeed,
@@ -1663,8 +1746,19 @@
     // filter tells the two apart properly, by `contentType`; this is the
     // DOM's best available signal and it agrees with it on every shape seen
     // live.
+    //
+    // A Mix is a playlist too, and no video: its first video's link is only
+    // where a click starts it. The JSON filter, which reads a Mix lockup's
+    // `contentId` as an RD… playlist id, judges it the same way.
+    const listId = isChannelCard ? null : tileListId(el);
+    const isMix = isMixId(listId);
+    if (isMix) {
+      videoId = null;
+      videoTitle = "";
+    }
     const isPlaylist =
-      !isChannelCard && ((el.matches && el.matches(PLAYLIST_TILE_TAGS)) || !!el.querySelector(PLAYLIST_LINK_SEL));
+      !isChannelCard && (isMix || (el.matches && el.matches(PLAYLIST_TILE_TAGS)) || !!el.querySelector(PLAYLIST_LINK_SEL));
+    const playlistId = isPlaylist ? listId : null;
     if (!videoId && channels.size === 0 && !isPlaylist) return null;
     // Only bother reading the tile's publish text / duration when a blocked
     // channel has an age rule (or this is the Subscriptions feed and it has
@@ -1681,7 +1775,15 @@
     const isShort = !!videoId && !!(el.querySelector('a[href*="/shorts/"]') || (el.matches && el.matches(SHORTS_ITEM_SELECTOR)));
     const watchedPct = subsFeed && filterRec.subsHideWatched ? tileWatchedPct(el) : null;
     const isUpcoming = subsFeed && filterRec.subsHideUpcoming && tileUpcoming(el);
-    return { videoId, videoTitle, channels, ageDays, durationSec, isPlaylist, isShort, onSubsFeed: subsFeed, watchedPct, isUpcoming };
+    return { videoId, videoTitle, channels, ageDays, durationSec, isPlaylist, playlistId, isMix, isShort, onSubsFeed: subsFeed, watchedPct, isUpcoming };
+  }
+
+  // What the ⋮ row and the Undo toast call a playlist tile: its title line.
+  function tilePlaylistTitle(el) {
+    const t = el.querySelector(
+      "#video-title, h3 a, h3, .yt-lockup-metadata-view-model-wiz__title, [class*='LockupMetadataViewModelTitle'], .compact-media-item-headline"
+    );
+    return t ? (t.getAttribute("title") || t.textContent || "").trim().slice(0, 300) : "";
   }
 
   // Why a tile is blocked, as a short string — null if it isn't. "Blocked"
@@ -1704,6 +1806,7 @@
         durationSec: info.durationSec,
         ageDays: info.ageDays,
         isPlaylist: info.isPlaylist,
+        playlistId: info.playlistId,
         isShort: info.isShort,
         channelKeys: info.channels.keys(),
         onSubsFeed: info.onSubsFeed,
@@ -1907,6 +2010,17 @@
   // and either mode can be applied to any one of them).
   function tileMenuRows(info) {
     const rows = [];
+    // A playlist or Mix by its own id: a Mix has no owner to block, and a
+    // playlist's owner may be someone you otherwise watch.
+    if (info.playlistId) {
+      const what = info.isMix ? "Mix" : "playlist";
+      rows.push({
+        text: `Block this ${what}`,
+        block: { type: MSG.BLOCK_PLAYLIST, id: info.playlistId, title: info.playlistTitle || "" },
+        unblock: { type: MSG.UNBLOCK_PLAYLIST, id: info.playlistId },
+        done: info.isMix ? "Mix blocked." : "Playlist blocked."
+      });
+    }
     if (info.videoId) {
       rows.push({
         text: "Block this video",
@@ -1924,6 +2038,18 @@
         unblock: { type: MSG.UNBLOCK_CHANNEL, id: key },
         done: `Blocked ${name || key}.`
       });
+      // A snooze: blocked in full for so many days, then back by itself
+      // (background.js → snoozed channels). One row, a button per length.
+      rows.push({
+        text: `Block ${shown || "this channel"} for`,
+        icon: "clock",
+        choices: SNOOZE_DAYS.map((days) => ({
+          label: `${days} days`,
+          block: { type: MSG.BLOCK_CHANNEL, id: key, name, mode: CHANNEL_MODE.FULL, days },
+          unblock: { type: MSG.UNBLOCK_CHANNEL, id: key },
+          done: `Blocked ${name || key} for ${days} days.`
+        }))
+      });
       // The softer mode: the channel itself stays reachable, only its videos
       // get blocked (with a whitelist manageable later from the options
       // page) — see CHANNEL_MODE.EXCEPT_WHITELIST in shared/constants.js.
@@ -1939,15 +2065,17 @@
   }
 
   const SVG_NS = "http://www.w3.org/2000/svg";
-  function blockIcon() {
+  const ICON_PATHS = {
+    block:
+      "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 1a8 8 0 0 1 6.32 12.9L7.1 5.68A7.96 7.96 0 0 1 12 4ZM4 12c0-1.85.63-3.55 1.68-4.9l11.22 11.22A8 8 0 0 1 4 12Z",
+    clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 1a8 8 0 1 1 0 16 8 8 0 0 1 0-16Zm-.5 3v5.7l4.15 2.49.52-.86-3.67-2.2V7h-1Z"
+  };
+  function blockIcon(kind) {
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
     svg.setAttribute("aria-hidden", "true");
     const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute(
-      "d",
-      "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 1a8 8 0 0 1 6.32 12.9L7.1 5.68A7.96 7.96 0 0 1 12 4ZM4 12c0-1.85.63-3.55 1.68-4.9l11.22 11.22A8 8 0 0 1 4 12Z"
-    );
+    path.setAttribute("d", ICON_PATHS[kind] || ICON_PATHS.block);
     svg.appendChild(path);
     return svg;
   }
@@ -2001,12 +2129,46 @@
   function addTileMenuRows(open, tile, info) {
     const sec = document.createElement(TILE_MENU_TAG);
     sec.dataset.kind = open.kind;
+    const pick = (e, r) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropTileMenu();
+      closeTileMenu(open);
+      // A block from here would go nowhere, and the tile coming back on the
+      // next load would be the first anyone heard of it.
+      if (!extensionAlive()) {
+        showToast("xrntube was updated since this page loaded. Reload the page to block from it.");
+        return;
+      }
+      blockAndRemove(tile, r.block, r.unblock, r.done);
+    };
     for (const r of tileMenuRows(info)) {
+      if (r.choices) {
+        // One row, one button per choice (the snooze lengths).
+        const row = document.createElement("div");
+        row.className = "bt-menu-row bt-menu-split";
+        row.appendChild(blockIcon(r.icon));
+        const text = document.createElement("span");
+        text.className = "bt-menu-text";
+        text.textContent = r.text;
+        row.appendChild(text);
+        for (const c of r.choices) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "bt-menu-chip";
+          b.textContent = c.label;
+          b.title = `${r.text} ${c.label}`;
+          b.addEventListener("click", (e) => pick(e, c));
+          row.appendChild(b);
+        }
+        sec.appendChild(row);
+        continue;
+      }
       const b = document.createElement("button");
       b.type = "button";
       b.className = "bt-menu-row";
       b.title = r.sub ? `${r.text} — ${r.sub}` : r.text;
-      b.appendChild(blockIcon());
+      b.appendChild(blockIcon(r.icon));
       const text = document.createElement("span");
       text.className = "bt-menu-text";
       text.textContent = r.text;
@@ -2017,19 +2179,7 @@
         text.appendChild(sub);
       }
       b.appendChild(text);
-      b.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        dropTileMenu();
-        closeTileMenu(open);
-        // A block from here would go nowhere, and the tile coming back on the
-        // next load would be the first anyone heard of it.
-        if (!extensionAlive()) {
-          showToast("xrntube was updated since this page loaded. Reload the page to block from it.");
-          return;
-        }
-        blockAndRemove(tile, r.block, r.unblock, r.done);
-      });
+      b.addEventListener("click", (e) => pick(e, r));
       sec.appendChild(b);
     }
     matchNativeRows(sec, open.host);
@@ -2110,7 +2260,8 @@
       const key = hookUploaders.get(info.videoId);
       if (key) info.channels.set(key, "");
     }
-    if (!info || (!info.videoId && !info.channels.size)) return;
+    if (!info || (!info.videoId && !info.channels.size && !info.playlistId)) return;
+    if (info.playlistId) info.playlistTitle = tilePlaylistTitle(tile);
     tileMenuFor = { tile, info, at: performance.now(), sec: null };
     tendTileMenu();
   }
@@ -2161,6 +2312,14 @@
       return;
     }
     const info = extractInfo(el);
+    if (settings.hideMixes && info && info.isMix) {
+      const shelf = findShelfAncestor(el);
+      dbg("removed", el.tagName.toLowerCase(), "— Mix");
+      noteSwitchHidden(1, "Mixes");
+      el.remove();
+      if (shelf) scheduleShelfPrune(shelf);
+      return;
+    }
     const reason = blockReason(info);
     if (reason) {
       const shelf = findShelfAncestor(el);
@@ -3289,7 +3448,9 @@
   // ---------- title-keyword filters (chrome.storage.local: bt_keywords) ----------
   // A video whose title matches any pattern is scrubbed. JS-scrub only — CSS
   // can't match text — so there's a one-frame window vs. the :has() layer.
+  let keywordRec = null; // as stored, for naming the keyword that sent you
   function applyKeywords(rec) {
+    keywordRec = rec || null;
     filterRec = compileFilters(rec);
     postHookConfig();
   }
@@ -3309,16 +3470,27 @@
     }
     return null;
   }
-  function matchesFilter(info) {
-    if (!info || !info.videoId) return false;
-    if (info.videoTitle && filterRec.matchers.some((r) => r.test(info.videoTitle))) return true;
+  // Which keyword or length rule a page's video falls under: { kind, id }
+  // for the line on Subscriptions ({} when no one keyword can be named), or
+  // null for none.
+  function filterWhy(info) {
+    if (!info || !info.videoId) return null;
+    if (info.videoTitle && filterRec.matchers.some((r) => r.test(info.videoTitle))) {
+      const hit = ((keywordRec && keywordRec.list) || []).find((k) => {
+        const r = compileFilters({ list: [k] }).matchers[0];
+        return r && r.test(info.videoTitle);
+      });
+      return hit ? { kind: "k", id: String(hit.p).trim() } : {};
+    }
     const d = info.durationSec;
     if (d != null && d > 0) {
-      if (filterRec.durMinSec > 0 && d < filterRec.durMinSec) return true;
-      if (filterRec.durMaxSec > 0 && d > filterRec.durMaxSec) return true;
+      if ((filterRec.durMinSec > 0 && d < filterRec.durMinSec) || (filterRec.durMaxSec > 0 && d > filterRec.durMaxSec)) {
+        return { kind: "l", id: String(d) };
+      }
     }
-    return false;
+    return null;
   }
+  const matchesFilter = (info) => !!filterWhy(info);
 
   // The switches are in synced storage, the keywords in local storage; the
   // scrubs start once both are read. A failed read still has to start them,
@@ -3334,6 +3506,7 @@
         applySettings(got[SETTINGS_KEY]);
         settingsLoaded = true;
         runExtras();
+        showSentLine();
       });
     read("sync", SETTINGS_KEY);
     read("local", KEYWORDS_KEY);
@@ -3408,6 +3581,7 @@
       }
       applyBlocklist(res.channels, res.videos, res.allowlist);
       blocklistLoaded = true;
+      showSentLine();
       // catch anything YouTube already inserted before the blocklist arrived
       sweep(document.documentElement);
       scrubOwnChannelPage(document.documentElement);
@@ -3653,10 +3827,62 @@
   // broken. `bounced` stops a slow redirect from being fired repeatedly by
   // the heartbeat while the new page is still loading.
   let bounced = false;
-  function bounce() {
+  function bounce(why) {
     if (bounced) return;
     bounced = true;
+    noteSent(why);
     window.location.replace(SAFE_LANDING_URL);
+  }
+
+  // The line Subscriptions shows after a bounce: what the user's own list
+  // holds for the key that sent them, as figures and names. "" for a key the
+  // list doesn't hold (unblocked since, or an address someone else wrote).
+  const shortDate = (ms) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const clock = (sec) => {
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const ss = String(sec % 60).padStart(2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+  };
+  function sentLine({ kind, id }) {
+    if (kind === "v" || kind === "p") {
+      const e = (kind === "v" ? !PLAYLIST_ID_RE.test(id) : PLAYLIST_ID_RE.test(id)) && blockIndex.videos.has(id) ? lastAppliedVideos[id] : null;
+      if (!e) return "";
+      const what = kind === "v" ? "video" : isMixId(id) ? "Mix" : "playlist";
+      return `Blocked ${what}: ${e.title || id}`;
+    }
+    if (kind === "c") {
+      const e = /^(UC[\w-]{22}|@[\w.\-%]+)$/.test(id) ? blockedEntryFor(id) : null;
+      if (!e) return "";
+      const name = e.name || handleText(e.handle || (id.charAt(0) === "@" ? id : "")) || id;
+      if (e.mode === CHANNEL_MODE.EXCEPT_WHITELIST) {
+        return e.blockOlderThanDays > 0 ? `${name}: videos over ${e.blockOlderThanDays} days` : `Video-only block: ${name}`;
+      }
+      return `Blocked channel: ${name}` + (e.until > 0 ? ` · until ${shortDate(e.until)}` : "");
+    }
+    if (kind === "k") {
+      const own = ((keywordRec && keywordRec.list) || []).some((k) => String((k && k.p) || "").trim() === id);
+      return own ? `Keyword: ${id}` : "";
+    }
+    if (kind === "l") {
+      const d = Number(id);
+      if (!Number.isInteger(d) || d <= 0) return "";
+      if (filterRec.durMinSec > 0 && d < filterRec.durMinSec) return `Length: ${clock(d)} < ${clock(filterRec.durMinSec)}`;
+      if (filterRec.durMaxSec > 0 && d > filterRec.durMaxSec) return `Length: ${clock(d)} > ${clock(filterRec.durMaxSec)}`;
+    }
+    return "";
+  }
+  const SENT_LINE_MS = 5000;
+  let sentShown = false;
+  function showSentLine() {
+    if (!sentHere || sentShown || !blocklistLoaded || !settingsLoaded) return;
+    if (!document.body) {
+      document.addEventListener("DOMContentLoaded", showSentLine, { once: true });
+      return;
+    }
+    sentShown = true;
+    const text = sentLine(sentHere);
+    if (text) showToast(text, null, SENT_LINE_MS);
   }
 
   function checkCurrentPageAndRedirect() {
@@ -3673,16 +3899,25 @@
     }
 
     if (!blocklistLoaded) return;
+    // A playlist blocked by its id, on its own page. (A video playing in it
+    // is judged as itself: the list only names where it was started from.)
+    if (path === "/playlist" && blockIndex.playlists.has(pageListId())) {
+      bounce({ kind: "p", id: pageListId() });
+      return;
+    }
     const target = getCurrentPageTarget(true);
     if (target.channels.some((c) => isAllowlisted(c.key))) return; // allow-list wins
     const ageDays = blockIndex.anyAgeRule && target.videoId ? currentPageAgeDays(target.videoId) : null;
-    const blocked =
-      (target.videoId && blockIndex.videos.has(target.videoId)) ||
-      matchesFilter(target) ||
-      target.channels.some((c) => channelBlocks(blockedEntryFor(c.key), target.videoId, ageDays));
-    if (blocked) {
+    let why = null;
+    if (target.videoId && blockIndex.videos.has(target.videoId)) why = { kind: "v", id: target.videoId };
+    else why = filterWhy(target);
+    if (!why) {
+      const c = target.channels.find((c) => channelBlocks(blockedEntryFor(c.key), target.videoId, ageDays));
+      if (c) why = { kind: "c", id: c.key };
+    }
+    if (why) {
       dbg("bouncing off blocked page:", location.pathname, target.channels.map((c) => c.key).join(","));
-      bounce();
+      bounce(why);
       return;
     }
     // A player with no readable channel byline — /embed/<id> is the case that
@@ -3711,7 +3946,7 @@
       if (!still || still[1] !== videoId) return;
       if (channelBlocks(blockedEntryFor(res.channelKey), videoId, null)) {
         dbg("bouncing off blocked page (channel resolved via oEmbed):", res.channelKey);
-        bounce();
+        bounce({ kind: "c", id: res.channelKey });
       }
     });
   }
@@ -3726,7 +3961,7 @@
   // banner itself stays click-through; only the button takes the pointer.
   let toastEl = null;
   let toastTimer = 0;
-  function showToast(text, action) {
+  function showToast(text, action, ms) {
     if (!text || !document.body) return;
     if (!toastEl) {
       toastEl = document.createElement("bt-toast");
@@ -3777,7 +4012,7 @@
         if (toastEl && toastEl.parentNode) toastEl.remove();
         toastEl = null;
       }, 250);
-    }, action ? 7000 : 2600);
+    }, ms || (action ? 7000 : 2600));
   }
 
   // Best-effort age of the video on the current watch page, for the age-rule
@@ -3919,12 +4154,15 @@
     // Navigating straight to a channel's own page (no video involved) — an
     // EXCEPT_WHITELIST channel deliberately allows this, so channelBlocks()
     // is passed `null` for "no video", not `videoId`.
-    const blocked =
-      (videoId && blockIndex.videos.has(videoId)) ||
-      (browseId && channelBlocks(blockedEntryFor(browseId), null)) ||
-      (handleKey && channelBlocks(blockedEntryFor(handleKey), null));
+    let why = null;
+    if (videoId && blockIndex.videos.has(videoId)) why = { kind: "v", id: videoId };
+    // A playlist's page is browse id VL<its id>.
+    else if (browseId && browseId.startsWith("VL") && blockIndex.playlists.has(browseId.slice(2))) why = { kind: "p", id: browseId.slice(2) };
+    else if (browseId && channelBlocks(blockedEntryFor(browseId), null)) why = { kind: "c", id: browseId };
+    else if (handleKey && channelBlocks(blockedEntryFor(handleKey), null)) why = { kind: "c", id: handleKey };
 
-    if (blocked) {
+    if (why) {
+      noteSent(why);
       window.location.href = SAFE_LANDING_URL;
     }
   });

@@ -14,7 +14,9 @@ const {
   safeSyncAddress,
   isDeviceLogin,
   handleText,
-  cutHandleOf
+  cutHandleOf,
+  PLAYLIST_ID_RE,
+  isMixId
 } = self.XrnTube;
 
 const $ = (id) => document.getElementById(id);
@@ -568,6 +570,16 @@ function buildChannelRow(id, entry) {
       text: isSoft ? "Video-only" : "Full block"
     })
   );
+  // A snooze (the ⋮ menu's "Block … for 7 days"): the day it comes back.
+  if (entry.until > 0) {
+    meta.appendChild(
+      h("span", {
+        class: "local-tag snooze-tag",
+        text: "until " + new Date(entry.until).toLocaleDateString(undefined, { day: "numeric", month: "short" }),
+        title: new Date(entry.until).toLocaleString()
+      })
+    );
+  }
   if (entry.gone) {
     meta.appendChild(
       h("span", {
@@ -661,12 +673,14 @@ function buildChannelRow(id, entry) {
 function buildVideoRow(id, entry) {
   const key = "v:" + id;
   const label = entry.title || id;
+  // A playlist or Mix blocked by its id lives in the same map (PLAYLIST_ID_RE).
+  const list = PLAYLIST_ID_RE.test(id) ? (isMixId(id) ? "Mix" : "Playlist") : "";
   const li = h("li", { class: "video-row" + (selected.has(key) ? " selected" : "") });
   li.dataset.id = id;
 
   const top = h("div", { class: "row-top" });
   if (selectMode) top.appendChild(rowCheck(key, li));
-  if (thumbs) {
+  if (thumbs && !list) {
     top.appendChild(
       h("img", { class: "thumb", src: `https://i.ytimg.com/vi/${id}/mqdefault.jpg`, loading: "lazy", alt: "" })
     );
@@ -678,9 +692,14 @@ function buildVideoRow(id, entry) {
   main.appendChild(
     entry.title
       ? h("div", { class: "item-name", text: entry.title })
-      : h("div", { class: "item-name untitled", text: "Untitled video" })
+      : h("div", { class: "item-name untitled", text: list ? `Untitled ${list.toLowerCase()}` : "Untitled video" })
   );
-  const meta = h("div", { class: "row-meta" }, copyable(id, `https://www.youtube.com/watch?v=${id}`));
+  const meta = h(
+    "div",
+    { class: "row-meta" },
+    copyable(id, list ? `https://www.youtube.com/playlist?list=${id}` : `https://www.youtube.com/watch?v=${id}`)
+  );
+  if (list) meta.appendChild(h("span", { class: "local-tag", text: list }));
   const date = dateChip(entry.ts);
   if (date) meta.appendChild(date);
   main.appendChild(meta);
@@ -694,7 +713,7 @@ function buildVideoRow(id, entry) {
       buildHideBtn("video", id, entry),
       deleteButton(async () => {
         li.classList.add("leaving");
-        const res = await send({ type: MSG.UNBLOCK_VIDEO, id });
+        const res = await send({ type: list ? MSG.UNBLOCK_PLAYLIST : MSG.UNBLOCK_VIDEO, id });
         toast(`Deleted “${label}”.`, { action: undoAction(res && res.undoTs) });
         refresh();
       })
@@ -1679,7 +1698,8 @@ function buildImportPlan(data) {
       else plan.skipped.push({ field: "channels", value: id, why: "not a channel ID or @handle" });
     }
     for (const [id, e] of Object.entries(data.videos || {})) {
-      if (VIDEO_ID_RE.test(id) && e && typeof e === "object") plan.videos[id] = e;
+      // A playlist or Mix blocked by its id is kept in the same map.
+      if ((VIDEO_ID_RE.test(id) || PLAYLIST_ID_RE.test(id)) && e && typeof e === "object") plan.videos[id] = e;
       else plan.skipped.push({ field: "videos", value: id, why: "not a video ID" });
     }
     if (data.allowlist && typeof data.allowlist === "object") {
@@ -2147,7 +2167,8 @@ function buildSettingsMap() {
             "xm-col",
             spot("hideSearchSuggestions", "Suggestions"),
             spot("redirectHomepage", "Home feed", "xm-grow"),
-            spot("shortsFeedTiles", "Shorts tiles", "xm-grow")
+            spot("shortsFeedTiles", "Shorts tiles", "xm-grow"),
+            spot("hideMixes", "Mixes", "xm-grow")
           )
         )
       ),
@@ -2556,6 +2577,7 @@ initSync();
 const UPDATE_RESULT = {
   reloading: (r) => `Version ${r.version}: reloading`,
   update_available: (r) => `Version ${r.version}: installing`,
+  update_waiting: (r) => `Version ${r.version} waiting`,
   no_update: () => "Up to date.",
   throttled: () => "Checked a moment ago: try later",
   no_update_url: () => "No update address",
@@ -2569,7 +2591,10 @@ async function initUpdates() {
   const blurb = $("update-blurb");
   const result = $("update-result");
   const button = $("update-check");
-  const { version, update_url: updateUrl } = chrome.runtime.getManifest();
+  const manifest = chrome.runtime.getManifest();
+  const { version } = manifest;
+  const bss = manifest.browser_specific_settings;
+  const updateUrl = manifest.update_url || (bss && bss.gecko && bss.gecko.update_url);
   const { installType } = await chrome.management.getSelf();
   if (installType === "development" && IS_GECKO) {
     blurb.textContent = `Version ${version} · temporary add-on`;

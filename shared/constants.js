@@ -97,8 +97,24 @@ self.XrnTube.MSG = {
   // DISALLOW_CHANNEL removes it. Stored in chrome.storage.local under
   // ALLOWLIST_KEY and carried in the GET_BLOCKLIST / BLOCKLIST_UPDATED payload.
   ALLOW_CHANNEL: "ALLOW_CHANNEL",
-  DISALLOW_CHANNEL: "DISALLOW_CHANNEL"
+  DISALLOW_CHANNEL: "DISALLOW_CHANNEL",
+  // A playlist or a Mix, blocked by its own id from a tile's ⋮ (PLAYLIST_ID_RE
+  // below). Stored in the blocklist's `videos` map, keyed by that id.
+  BLOCK_PLAYLIST: "BLOCK_PLAYLIST",
+  UNBLOCK_PLAYLIST: "UNBLOCK_PLAYLIST"
 };
+
+// A playlist's id, as a `list=` link carries it: two capitals for its kind
+// (PL a user's, UU an uploads list, OL an album, RD a Mix or radio) and at
+// least ten more. A blocked one is kept in the blocklist's `videos` map under
+// that id: a video id is exactly 11 characters, so the two never meet, and a
+// version from before playlists keeps such an entry and syncs it as it does a
+// video it never sees (no video tile, link or rule carries a 12+ character
+// id), so nothing is lost through it.
+self.XrnTube.PLAYLIST_ID_RE = /^[A-Z]{2}[\w-]{10,62}$/;
+// A Mix ("Mix – Lofi", "My Mix") and YouTube's radio lists: made by YouTube,
+// owned by nobody, and every one of their ids starts RD.
+self.XrnTube.isMixId = (id) => typeof id === "string" && id.startsWith("RD") && self.XrnTube.PLAYLIST_ID_RE.test(id);
 
 // FULL: nothing from this channel exists anymore — its own page, videos, and
 // playlists are all redirected/removed.
@@ -113,6 +129,17 @@ self.XrnTube.MSG = {
 // network layer (DNR) and content.js redirects to it from the page, and the
 // two must not drift; it used to be declared separately in both.
 self.XrnTube.SAFE_LANDING_URL = "https://www.youtube.com/feed/subscriptions";
+// What sent you there, for the line Subscriptions shows after a bounce
+// (content.js → "why was I sent here?"): a network redirect can carry it only
+// in the address, so background.js's rules land on SAFE_LANDING_URL plus
+// this fragment — v (a video id), p (a playlist id) or c (a channel key).
+// Read and taken off the address before YouTube's own scripts run.
+self.XrnTube.sentHash = (kind, id) => `#xrntube-sent=${kind}.${encodeURIComponent(String(id))}`;
+
+// The lengths a channel can be blocked for from the ⋮ menu, in days. The entry
+// then carries `until` (ms) and is removed when that passes (background.js →
+// snoozed channels). BLOCK_CHANNEL takes `days`, 1–365.
+self.XrnTube.SNOOZE_DAYS = [7, 30];
 
 self.XrnTube.CHANNEL_MODE = {
   FULL: "full",
@@ -246,6 +273,16 @@ self.XrnTube.SETTING_GROUPS = [
       { key: "shortsFeedTiles", label: "Shorts shelves and tiles", desc: "In the home feed, search results and sidebars." },
       { key: "shortsPlayer", label: "The full-screen Shorts player", desc: "Opening a /shorts/ link sends you to Subscriptions instead." },
       { key: "shortsChannelTab", label: "The Shorts tab on channels", desc: "The per-channel Shorts tab." }
+    ]
+  },
+  {
+    id: "feeds",
+    label: "Feeds and search",
+    desc: "",
+    items: [
+      // YouTube's own lists (RD… ids, see isMixId): in the home feed, search
+      // and the related column. A Mix you are playing keeps its queue.
+      { key: "hideMixes", label: "Mixes", desc: "" }
     ]
   },
   {

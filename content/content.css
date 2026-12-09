@@ -62,6 +62,36 @@ bt-tile-menu .bt-menu-sub {
   opacity: 0.7;
 }
 
+/* A row with a button per choice (the snooze lengths): the row itself isn't
+   a button, its chips are. */
+bt-tile-menu .bt-menu-split {
+  cursor: default;
+}
+
+bt-tile-menu .bt-menu-split:hover {
+  background: none;
+}
+
+bt-tile-menu .bt-menu-split .bt-menu-text {
+  flex: 1 1 auto;
+}
+
+bt-tile-menu .bt-menu-chip {
+  all: unset;
+  flex: none;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  font: 500 12px/20px "Roboto", "Arial", sans-serif;
+  color: inherit;
+  cursor: pointer;
+}
+
+bt-tile-menu .bt-menu-chip:hover,
+bt-tile-menu .bt-menu-chip:focus-visible {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
 /* The phone's bottom sheet: taller rows, larger text, the 12px inset its own
    rows have, and room under the last one before the sheet's edge. */
 bt-tile-menu[data-kind="sheet"] {

@@ -46,7 +46,7 @@ const harness = `
   (() => {
     const BT = self.XrnTube;
     const { buildBlockIndex, compileFilters, normalizeChannelKey, parseAgeDays,
-            plausibleAgeDays, parseDurationSec, subsRulesOn, blockReasonFor } = BT;
+            plausibleAgeDays, parseDurationSec, subsRulesOn, blockReasonFor, PLAYLIST_ID_RE } = BT;
     let blockIndex = BT.EMPTY_INDEX;
     let filterRec = BT.EMPTY_FILTERS;
     ${judgeSrc}
@@ -671,6 +671,40 @@ const results = (o) =>
   !has(out, "lockupViewModel")
     ? ok("an age-ruled channel's playlist card is removed (a playlist has no date to pass the rule with)")
     : fail("playlist lockup survived an age-ruled block");
+}
+
+// ---- 15b. a playlist or a Mix blocked by its own id ----
+// The ⋮ menu's "Block this playlist / Mix" stores the list's id in `videos`.
+// A Mix has no owner, so its id is the only thing that can name it: the
+// lockup's `contentId` (RD… for a Mix) and a radio renderer's `playlistId`.
+{
+  const listLockup = (id, title) => ({
+    lockupViewModel: {
+      contentId: id,
+      contentType: "LOCKUP_CONTENT_TYPE_PLAYLIST",
+      metadata: { lockupMetadataViewModel: { title: { content: title } } }
+    }
+  });
+  const radio = (id) => ({ radioRenderer: { playlistId: id, title: { simpleText: "Mix – Lofi" } } });
+  const MIX = "RDCLAK5uy_mixblocked0000000000000000000";
+  const LIST = "PLblockedplaylist00000000000000000";
+  const bl = { channels: {}, videos: { [MIX]: { title: "Mix – Lofi" }, [LIST]: { title: "Season 1" } }, allowlist: {} };
+  const out = await filter(
+    bl,
+    null,
+    wrap([
+      listLockup(LIST, "Season 1"),
+      listLockup(MIX, "Mix – Lofi"),
+      radio(MIX),
+      listLockup("PLkeptplaylist0000000000000000000", "Season 2"),
+      listLockup("RDkeptmix00", "Mix – Jazz"),
+      video("ccccccccccc", "a video", "Good", GOOD, "@good")
+    ])
+  );
+  const left = JSON.stringify(results(out));
+  !left.includes(LIST) && !left.includes(MIX) && left.includes("PLkeptplaylist") && left.includes("RDkeptmix00") && same(videoIds(out), ["ccccccccccc"])
+    ? ok("a playlist and a Mix blocked by their ids go (lockup and radio renderer); other lists and videos stay")
+    : fail("blocked by id: " + left);
 }
 
 // ---- 16. the Subscriptions feed's age limit, and only on that feed ----

@@ -70,6 +70,18 @@ const lifted = [
 const liftedInfo = [
   lifted,
   grabConst("PLAYLIST_TILE_TAGS"),
+  // A playlist or Mix tile's own list id (constants.js, then content.js).
+  grabFrom(
+    readFileSync(new URL("../shared/constants.js", import.meta.url), "utf8"),
+    "shared/constants.js",
+    /\nself\.XrnTube\.PLAYLIST_ID_RE = [\s\S]*?\nself\.XrnTube\.isMixId = [^\n]*\n/,
+    "PLAYLIST_ID_RE / isMixId"
+  ),
+  "const { PLAYLIST_ID_RE, isMixId } = self.XrnTube;",
+  grabConst("LIST_ID_RE"),
+  grabFrom(src, "content.js", /\n  const PLAYLIST_ROW_TAGS =[\s\S]*?;\n/, "const PLAYLIST_ROW_TAGS"),
+  grabConst("pageListId"),
+  grabFn("tileListId"),
   // (its value starts on the next line, so grabConst's "= <value>" shape
   // doesn't fit it)
   grabFrom(src, "content.js", /\n  const PLAYLIST_LINK_SEL =[\s\S]*?;\n/, "const PLAYLIST_LINK_SEL"),
@@ -119,6 +131,8 @@ const infoFor = (html) =>
       i && {
         videoId: i.videoId,
         isPlaylist: i.isPlaylist,
+        playlistId: i.playlistId,
+        isMix: i.isMix,
         isShort: i.isShort,
         ageDays: i.ageDays,
         onSubsFeed: i.onSubsFeed,
@@ -334,6 +348,31 @@ const plInfo = await infoFor(
 plInfo && plInfo.isPlaylist === true
   ? ok("a real playlist tile is still judged as a playlist")
   : fail(`playlist tile came back as ${JSON.stringify(plInfo)}`);
+plInfo && plInfo.playlistId === "PLbbbbbbbbbbbbbbbbbbbb" && plInfo.isMix === false
+  ? ok("…and carries its own list id, for a block by that id")
+  : fail(`playlist id: ${JSON.stringify(plInfo)}`);
+
+// A Mix lockup links its first video like any video tile; the RD… list is
+// what makes it a Mix, a playlist, and not that video.
+const mixInfo = await infoFor(
+  `<yt-lockup-view-model>
+     <a href="/watch?v=mixseedv01x&list=RDmixseedv01&start_radio=1">thumb</a>
+     <h3><a href="/watch?v=mixseedv01x&list=RDmixseedv01&start_radio=1">Mix – Lofi</a></h3>
+   </yt-lockup-view-model>`
+);
+mixInfo && mixInfo.isMix === true && mixInfo.isPlaylist === true && mixInfo.playlistId === "RDmixseedv01" && mixInfo.videoId === null
+  ? ok("a Mix lockup is a playlist with its RD… id, not its first video")
+  : fail(`Mix lockup came back as ${JSON.stringify(mixInfo)}`);
+
+// A row of a list is a video in it: its list id is never the tile's own.
+const rowInfo = await infoFor(
+  `<ytd-playlist-panel-video-renderer>
+     <a href="/watch?v=secondvid01&list=RDmixseedv01&index=2">Song 2</a>
+   </ytd-playlist-panel-video-renderer>`
+);
+rowInfo && rowInfo.videoId === "secondvid01" && rowInfo.playlistId === null && rowInfo.isMix === false
+  ? ok("a queue row of a Mix is the video it plays, with no list id of its own")
+  : fail(`queue row came back as ${JSON.stringify(rowInfo)}`);
 
 // The Subscriptions feed's age limit needs a tile's date even when no channel
 // has an age rule, and must know which page a tile is on. The desktop keeps

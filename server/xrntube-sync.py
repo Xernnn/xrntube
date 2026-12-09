@@ -20,7 +20,8 @@ calendar password is the sync password).
     GET  /history/<name>   one of them, as the document GET /state would give
     GET  /download/<file>  a file from <data>/downloads (the extension's .zip)
     GET  /update/<file>    a file from <data>/update, no login: updates.xml and
-                           the signed .crx it names, which a browser's own
+                           the signed .crx it names, and updates.json and the
+                           .xpi it names (Zen, Firefox), which a browser's own
                            extension updater fetches (it can't send a login)
     GET  /health           200 "ok", no login (for monitoring)
     HEAD                   any GET above, answered without its body
@@ -514,7 +515,9 @@ def write_state(user, doc):
 # holds each one's counts, so listing doesn't decompress a few MB per request.
 HISTORY_NAME = re.compile(r"\d{8}T\d{6}Z-v\d{8}\.json\.gz")
 # What /update/ may serve: a plain file name, no path, no leading dot.
-UPDATE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.(?:xml|crx)")
+UPDATE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.(?:xml|crx|json|xpi)")
+# The packages, sent as they are (never gzipped), and their types.
+PACKAGE_TYPES = {".crx": "application/x-chrome-extension", ".xpi": "application/x-xpinstall"}
 
 
 def history_dir(user):
@@ -723,9 +726,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             return self.send(200, "ok")
         if path.startswith("/update/"):
-            # Public on purpose, and only these two kinds of file: what
+            # Public on purpose, and only these kinds of file: what
             # scripts/package.mjs --release puts there is the extension's own
-            # code, the same for every user.
+            # code and the manifests naming it, the same for every user.
             name = path[len("/update/"):]
             file = os.path.join(args.data, "update", name)
             if UPDATE_NAME.fullmatch(name) and os.path.isfile(file):
@@ -733,8 +736,10 @@ class Handler(BaseHTTPRequestHandler):
                     data = f.read()
                 if name.endswith(".xml"):
                     return self.send(200, data, "application/xml; charset=utf-8")
+                if name.endswith(".json"):
+                    return self.send(200, data, "application/json; charset=utf-8")
                 self.send_response(200)  # sent as is, never gzipped
-                self.send_header("Content-Type", "application/x-chrome-extension")
+                self.send_header("Content-Type", PACKAGE_TYPES[os.path.splitext(name)[1]])
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
