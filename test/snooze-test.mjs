@@ -15,6 +15,8 @@ import { chromium } from "playwright";
 //     syncs; with sync on, only once this device has read the server's copy
 //     after the end (a device that slept through another making it permanent
 //     would otherwise unblock it everywhere)
+//   - with sync refused (or failing for an hour past the end), it ends here
+//     all the same, without a tombstone, so the server's copy still decides
 //
 // The menu's live half (YouTube's own popup) is tilemenu-test's.
 
@@ -181,6 +183,43 @@ try {
   Math.abs(alarm2.scheduledTime - (now + 3 * DAY)) < 60000
     ? ok("once it has, the ended snooze goes with a tombstone (so it syncs); the later one and the one for good stay, and the alarm moves to the next end")
     : fail("ended: " + JSON.stringify({ ended, channels: Object.keys(s3.bt_blocklist.channels), tomb: s3.bt_tombstones, alarm2 }));
+
+  // Sync refused (a revoked device login's 401 or 403) holds every pull back
+  // until the person signs in again, and a failing one may not pull for
+  // days: the snooze ends here at its end all the same, without a tombstone,
+  // so the server's copy still decides once a pull gets through (made
+  // permanent elsewhere, it comes back; ended, the pull ends it here).
+  const syncAs = (extra) =>
+    sw.evaluate(
+      ([t, extra]) => chrome.storage.local.set({ bt_sync: { url: "https://sync.example.invalid/xrntube", user: "alex", lastPulledAt: t, ...extra } }),
+      [now - 3 * DAY, extra]
+    );
+  const snoozedTill = (ago) => ({ name: "Snoozed", ts: now - 8 * DAY, updated_at: now - 8 * DAY, mode: "full", whitelist: {}, until: Date.now() - ago });
+  await syncAs({ refused: { code: 401, until: 0 }, lastError: "HTTP 401" });
+  await setStore({ channels: { "@refused": snoozedTill(60000) }, videos: {} });
+  const endedRefused = await sw.evaluate(() => endSnoozes());
+  const s4 = await store();
+  JSON.stringify(endedRefused) === '["@refused"]' && !s4.bt_blocklist.channels["@refused"] && !("channel:@refused" in (s4.bt_tombstones || {}))
+    ? ok("with sync refused, a snooze ends at its end, with no tombstone to outrank the server's copy")
+    : fail("refused: " + JSON.stringify({ endedRefused, channels: Object.keys(s4.bt_blocklist.channels), tomb: s4.bt_tombstones }));
+
+  await syncAs({ refused: null, lastError: "Failed to fetch" });
+  await setStore({ channels: { "@failing": snoozedTill(2 * 3600 * 1000), "@justnow": snoozedTill(60000) }, videos: {} });
+  const endedFailing = await sw.evaluate(() => endSnoozes());
+  const s5 = await store();
+  JSON.stringify(endedFailing) === '["@failing"]' &&
+  !s5.bt_blocklist.channels["@failing"] &&
+  s5.bt_blocklist.channels["@justnow"] &&
+  !("channel:@failing" in (s5.bt_tombstones || {}))
+    ? ok("with pulls failing, it ends an hour past its end, again without a tombstone; one just ended waits for a pull")
+    : fail("failing: " + JSON.stringify({ endedFailing, channels: Object.keys(s5.bt_blocklist.channels), tomb: s5.bt_tombstones }));
+
+  await syncAs({ refused: null, lastError: null });
+  await setStore({ channels: { "@working": snoozedTill(2 * 3600 * 1000) }, videos: {} });
+  const endedWorking = await sw.evaluate(() => endSnoozes());
+  JSON.stringify(endedWorking) === "[]"
+    ? ok("while pulls work, a snooze still waits for one, however long past its end")
+    : fail("working: " + JSON.stringify(endedWorking));
 
   // Without sync, the end is enough.
   await sw.evaluate(() => chrome.storage.local.remove("bt_sync"));

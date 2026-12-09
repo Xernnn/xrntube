@@ -184,8 +184,18 @@ async function addEntry(kind, id, label, extra) {
 // off while another made the block permanent, or moved its end, would end
 // the old snooze on waking, before its first pull, and its tombstone would
 // outrank the change and unblock the channel everywhere.
+//
+// But no pull comes while the server refuses this device (a 401 or 403, say
+// a revoked device login: server-sync.js holds back until the person signs in
+// again), and none gets through while every pull fails. A 7-day block would
+// then last for good. So with sync refused, or failing for SNOOZE_GRACE_MS
+// past the end, the snooze ends here without a tombstone: the entry goes from
+// this device only, and the first pull that gets through brings the server's
+// copy back, made permanent or moved if another device did that, or ended
+// again, this time with a tombstone, once that pull is past its end.
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SNOOZE_ALARM = "bt-snooze-end";
+const SNOOZE_GRACE_MS = 60 * 60 * 1000;
 const snoozeDays = (d) => (Number.isInteger(d) && d >= 1 && d <= 365 ? d : 0);
 
 // An already-blocked channel blocked again: `until` its new end, 0 for good.
@@ -201,11 +211,15 @@ function resnooze(id, until) {
 }
 
 // Removes every snooze that has ended (and, with sync on, that the server
-// had ended too when this device last read it). Resolves to their keys.
+// had ended too when this device last read it, or here alone while no pull
+// gets through). Resolves to their keys.
 async function endSnoozes() {
   const cfg = (await chrome.storage.local.get(STORAGE.SYNC_KEY))[STORAGE.SYNC_KEY] || {};
   const now = syncedNow();
-  const seen = cfg.url && cfg.user ? Math.min(now, Number(cfg.lastPulledAt) || 0) : now;
+  const syncing = !!(cfg.url && cfg.user);
+  const seen = syncing ? Math.min(now, Number(cfg.lastPulledAt) || 0) : now;
+  const refused = !!(cfg.refused && cfg.refused.code !== 429);
+  const failing = !!cfg.lastError;
   const ended = [];
   let waiting = false;
   const state = await updateStore((s) => {
@@ -213,7 +227,12 @@ async function endSnoozes() {
       const until = Number(e && e.until) || 0;
       if (!until || until > now) continue;
       if (until > seen) {
-        waiting = true;
+        if (refused || (failing && now - until >= SNOOZE_GRACE_MS)) {
+          delete s.channels[id];
+          ended.push(id);
+        } else {
+          waiting = true;
+        }
         continue;
       }
       delete s.channels[id];
