@@ -172,6 +172,80 @@ async function addEntry(kind, id, label, extra) {
   });
 }
 
+// ---------- snoozed channels ----------
+// "Block for 7 days / 30 days" from the ⋮ menu: a channel entry with `until`
+// (ms, the synced clock) is blocked like any other until then, and is then
+// removed as an unblock is, tombstone and all, so the removal syncs. Older
+// versions keep `until` as one more field and go on blocking; the tombstone
+// from a device on this version takes it off them too.
+//
+// With sync on, a snooze ends here only once this device has read the
+// server's copy after the end (`lastPulledAt`). Otherwise a device that was
+// off while another made the block permanent, or moved its end, would end
+// the old snooze on waking, before its first pull, and its tombstone would
+// outrank the change and unblock the channel everywhere.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SNOOZE_ALARM = "bt-snooze-end";
+const snoozeDays = (d) => (Number.isInteger(d) && d >= 1 && d <= 365 ? d : 0);
+
+// An already-blocked channel blocked again: `until` its new end, 0 for good.
+function resnooze(id, until) {
+  return updateStore((s) => {
+    const e = s.channels[id];
+    if (!e || !e.until) return false;
+    const next = { ...e, updated_at: stampAfter(entryStamp(e)) };
+    if (until) next.until = until;
+    else delete next.until;
+    s.channels[id] = next;
+  });
+}
+
+// Removes every snooze that has ended (and, with sync on, that the server
+// had ended too when this device last read it). Resolves to their keys.
+async function endSnoozes() {
+  const cfg = (await chrome.storage.local.get(STORAGE.SYNC_KEY))[STORAGE.SYNC_KEY] || {};
+  const now = syncedNow();
+  const seen = cfg.url && cfg.user ? Math.min(now, Number(cfg.lastPulledAt) || 0) : now;
+  const ended = [];
+  let waiting = false;
+  const state = await updateStore((s) => {
+    for (const [id, e] of Object.entries(s.channels)) {
+      const until = Number(e && e.until) || 0;
+      if (!until || until > now) continue;
+      if (until > seen) {
+        waiting = true;
+        continue;
+      }
+      delete s.channels[id];
+      s.tombstones["channel:" + id] = stampAfter(entryStamp(e));
+      ended.push(id);
+    }
+    if (!ended.length) return false;
+  });
+  if (ended.length) await broadcastUpdate(state);
+  // Due, but not yet read back from the server: look again after a pull or two
+  // (every few minutes while sync works).
+  if (waiting) chrome.alarms.create(SNOOZE_ALARM, { when: Date.now() + 5 * 60 * 1000 });
+  else if (!ended.length) await scheduleSnoozeEnd(state);
+  return ended;
+}
+
+// The alarm for the next snooze to end, or none. Set on every change to the
+// list (broadcastUpdate), so a snooze that arrived by sync is timed too.
+// Async so it always answers a promise: Firefox's alarms.create() returns
+// nothing, and broadcastUpdate's .catch() on that threw after every block.
+async function scheduleSnoozeEnd(state) {
+  let next = Infinity;
+  for (const e of Object.values(state.channels || {})) {
+    const until = Number(e && e.until) || 0;
+    if (until) next = Math.min(next, until);
+  }
+  if (next === Infinity) return chrome.alarms.clear(SNOOZE_ALARM);
+  // `until` is on the synced clock, the alarm on this device's.
+  // Chromium fires no alarm sooner than 30 s from now.
+  return chrome.alarms.create(SNOOZE_ALARM, { when: Math.max(Date.now() + 30 * 1000, next - clockOffset + 1000) });
+}
+
 async function removeEntry(kind, id) {
   const bucket = kind === "channel" ? "channels" : "videos";
   let removed;
@@ -451,7 +525,7 @@ const DNR_CHANNEL_KEY_RE = /^(UC[\w-]{22}|@[\w.\-%]+)$/;
 // Where blocked content — and now the homepage and Shorts entirely — get
 // redirected to at the network layer, before YouTube renders anything. One
 // definition, in shared/constants.js, shared with content.js's own redirect.
-const { SAFE_LANDING_URL } = self.XrnTube;
+const { SAFE_LANDING_URL, PLAYLIST_ID_RE, sentHash } = self.XrnTube;
 
 async function getSettings() {
   const res = await chrome.storage.sync.get({ [SETTINGS_KEY]: null });
@@ -563,7 +637,8 @@ async function rebuildDnrRules(state) {
     addRules.push({
       id: DNR_RULE_ID_BASE_VIDEO + i,
       priority: 1,
-      action: { type: "redirect", redirect: { url: SAFE_LANDING_URL } },
+      // What sent you, for the line Subscriptions shows (sentHash()).
+      action: { type: "redirect", redirect: { url: SAFE_LANDING_URL + sentHash("v", id) } },
       condition: {
         // The same video is reachable as ?v=<id>, /shorts/<id>, /live/<id>,
         // /embed/<id> and /v/<id> — matching only "?v=" left the other four
@@ -596,7 +671,7 @@ async function rebuildDnrRules(state) {
     addRules.push({
       id: DNR_RULE_ID_BASE_CHANNEL + i,
       priority: 1,
-      action: { type: "redirect", redirect: { url: SAFE_LANDING_URL } },
+      action: { type: "redirect", redirect: { url: SAFE_LANDING_URL + sentHash("c", path.startsWith("/channel/") ? path.slice(9) : path.slice(1)) } },
       condition: {
         // `||` anchors the host (youtube.com, www., m.), `^` the end of the
         // key: a slash, a query or the end of the URL, never another letter,
@@ -1102,6 +1177,7 @@ async function broadcastUpdate(state, { fromSync = false } = {}) {
     chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
   }
   await rebuildDnrRules(state);
+  await scheduleSnoozeEnd(state).catch(() => {});
   if (!fromSync && self.XrnTube.serverSync) self.XrnTube.serverSync.onLocalChange();
 }
 
@@ -1285,6 +1361,8 @@ const FROM_WEB_PAGES = new Set([
   MSG.UNBLOCK_CHANNEL,
   MSG.BLOCK_VIDEO,
   MSG.UNBLOCK_VIDEO,
+  MSG.BLOCK_PLAYLIST,
+  MSG.UNBLOCK_PLAYLIST,
   MSG.RESOLVE_VIDEO_CHANNEL
 ]);
 function fromExtensionPage(sender) {
@@ -1300,7 +1378,9 @@ const WEB_ID_RE = {
   [MSG.BLOCK_CHANNEL]: DNR_CHANNEL_KEY_RE,
   [MSG.UNBLOCK_CHANNEL]: DNR_CHANNEL_KEY_RE,
   [MSG.BLOCK_VIDEO]: DNR_VIDEO_ID_RE,
-  [MSG.UNBLOCK_VIDEO]: DNR_VIDEO_ID_RE
+  [MSG.UNBLOCK_VIDEO]: DNR_VIDEO_ID_RE,
+  [MSG.BLOCK_PLAYLIST]: PLAYLIST_ID_RE,
+  [MSG.UNBLOCK_PLAYLIST]: PLAYLIST_ID_RE
 };
 const webIdOk = (msg) =>
   msg.type === MSG.EMBED_BLOCKED
@@ -1336,7 +1416,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         case MSG.BLOCK_CHANNEL: {
           const mode = msg.mode === CHANNEL_MODE.EXCEPT_WHITELIST ? CHANNEL_MODE.EXCEPT_WHITELIST : CHANNEL_MODE.FULL;
-          const state = await addEntry("channel", msg.id, msg.name, { mode, whitelist: {} });
+          const days = snoozeDays(msg.days);
+          const until = days ? syncedNow() + days * DAY_MS : 0;
+          let state = await addEntry("channel", msg.id, msg.name, { mode, whitelist: {}, ...(until ? { until } : {}) });
+          // Already blocked: a snooze moves to its new end, or ends with a
+          // block for good; a block for good stays one.
+          if (state.result === false) state = await resnooze(msg.id, until);
           await broadcastUpdate(state);
           sendResponse({ ok: true });
           enrichChannelIdentity(msg.id);
@@ -1433,6 +1518,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const state = await addEntry("video", msg.id, msg.title);
           await broadcastUpdate(state);
           sendResponse({ ok: true });
+          break;
+        }
+        case MSG.BLOCK_PLAYLIST: {
+          // In the `videos` map under its own id (see PLAYLIST_ID_RE): it
+          // syncs, undoes and restores as a video does.
+          const state = await addEntry("video", msg.id, typeof msg.title === "string" ? msg.title.slice(0, 300) : "");
+          await broadcastUpdate(state);
+          sendResponse({ ok: true });
+          break;
+        }
+        case MSG.UNBLOCK_PLAYLIST: {
+          const state = await removeEntry("video", msg.id);
+          await broadcastUpdate(state);
+          sendResponse({ ok: true, undoTs: state.undoTs });
           break;
         }
         case MSG.UNBLOCK_CHANNEL: {
@@ -1665,7 +1764,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         case MSG.GET_COUNTS: {
           const state = await loadAll();
-          sendResponse({ ok: true, channels: Object.keys(state.channels).length, videos: Object.keys(state.videos).length });
+          // Videos only: a playlist blocked by its id is in the same map.
+          const videos = Object.keys(state.videos).filter((id) => !PLAYLIST_ID_RE.test(id)).length;
+          sendResponse({ ok: true, channels: Object.keys(state.channels).length, videos, playlists: Object.keys(state.videos).length - videos });
           break;
         }
         case MSG.EMBED_BLOCKED: {
@@ -1740,12 +1841,14 @@ chrome.runtime.onStartup.addListener(async () => {
   await rebuildDnrRules(state);
   self.XrnTube.serverSync.onPoll();
   checkForUpdate();
+  endSnoozes().catch(() => {});
 });
 chrome.runtime.onInstalled.addListener(async () => {
   if (await repairCutHandles().catch(() => false)) self.XrnTube.serverSync.onLocalChange();
   const state = await loadAll();
   await rebuildDnrRules(state);
   setUpContextMenus();
+  endSnoozes().catch(() => {});
 });
 
 // ---------- right-click to block ----------
@@ -1868,6 +1971,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === SYNC.POLL_ALARM) self.XrnTube.serverSync.onPoll();
   if (alarm.name === SWEEP_ALARM) kickSweep();
   if (alarm.name === UPDATE_ALARM) checkForUpdate();
+  if (alarm.name === SNOOZE_ALARM) endSnoozes().catch(() => {});
 });
 
 // ---------- updating itself ----------
@@ -1909,6 +2013,21 @@ async function checkForUpdate() {
     setTimeout(() => chrome.runtime.reload(), 250); // the reply reaches the caller first
     return { status: "reloading", version: onDisk, installType };
   }
+  // Zen and Firefox: an .xpi from `npm run release` names updates.json in
+  // gecko.update_url, and the browser takes new versions from it on its own
+  // schedule. There is no call that asks it to look now, so a newer version
+  // there is only reported: about:addons → Check for Updates installs it.
+  const geckoUrl = running.browser_specific_settings && running.browser_specific_settings.gecko && running.browser_specific_settings.gecko.update_url;
+  if (!running.update_url && geckoUrl) {
+    let offered;
+    try {
+      const res = await fetch(geckoUrl, { cache: "no-store", credentials: "omit" });
+      if (res.ok) offered = geckoOfferedVersion(await res.json(), chrome.runtime.id);
+    } catch {}
+    if (offered === undefined) return { status: "unreachable", version: running.version, installType };
+    if (!versionNewer(offered, running.version)) return { status: "no_update", version: running.version, installType };
+    return { status: "update_waiting", version: offered, installType };
+  }
   if (!running.update_url) return { status: "no_update_url", version: running.version, installType };
   // Ask the server first, and the browser only when there's something to
   // take. The browser backs requestUpdateCheck() off after every check it
@@ -1946,6 +2065,14 @@ function offeredVersion(xml, id) {
     return m ? m[1] : "";
   }
   return "";
+}
+
+// The newest version updates.json (scripts/crx.mjs's geckoUpdateManifest)
+// offers the add-on `id`, or "" when it lists none for it.
+function geckoOfferedVersion(doc, id) {
+  const addon = doc && doc.addons && doc.addons[id];
+  const list = (addon && Array.isArray(addon.updates) ? addon.updates : []).map((u) => String((u && u.version) || "")).filter((v) => /^[\d.]+$/.test(v));
+  return list.reduce((a, b) => (versionNewer(b, a) ? b : a), "");
 }
 
 // "2.1.10" is newer than "2.1.9": compared numerically, part by part.

@@ -368,6 +368,7 @@
   //               whose date is one part among several (see allText)
   //   watched     paths to how much of it you've watched, 0–100
   //   isPlaylist  the tile is a playlist/mix
+  //   playlistIds paths to its own playlist id (a Mix's is RD…)
   //   isShort     the tile is a Short, which never carries a publish date
   //   kindFrom    field naming what this renderer actually is, when one tag
   //               serves several kinds (lockupViewModel's `contentType`)
@@ -388,7 +389,7 @@
     published: ["publishedTimeText"],
     watched: ["thumbnailOverlays.thumbnailOverlayResumePlaybackRenderer.percentDurationWatched"]
   };
-  const PLAYLIST_BASE = { isPlaylist: true, titles: ["title"] };
+  const PLAYLIST_BASE = { isPlaylist: true, titles: ["title"], playlistIds: ["playlistId"] };
   const CHANNEL_CARD = { whole: true };
   const SHELF = { shelfOwner: ["endpoint", "navigationEndpoint", "titleNavigationEndpoint"] };
 
@@ -550,6 +551,7 @@
           let videoId = channelish || !rule.videoIds ? null : pickStr(r, rule.videoIds);
           let isPlaylist = !!rule.isPlaylist;
           let isShort = !!rule.isShort;
+          let playlistId = rule.playlistIds ? pickStr(r, rule.playlistIds) : null;
           if (rule.kindFrom) {
             const kind = typeof r[rule.kindFrom] === "string" ? r[rule.kindFrom] : "";
             // A collection — playlist, podcast, album, show. It has no single
@@ -557,6 +559,9 @@
             // a video id.
             if (/PLAYLIST|PODCAST|ALBUM|SHOW/.test(kind)) {
               isPlaylist = true;
+              // …it is the playlist's (a Mix's RD…), which is what a
+              // playlist blocked by its id is matched on.
+              playlistId = typeof r.contentId === "string" ? r.contentId : null;
               videoId = null;
             } else if (/SHORTS|REEL/.test(kind)) {
               isShort = true;
@@ -583,6 +588,7 @@
               watchedPct: videoId && rule.watched ? pickNum(r, rule.watched) : null,
               isUpcoming: !!videoId && upcomingOf(r),
               isPlaylist,
+              playlistId: isPlaylist && playlistId ? playlistId : null,
               isShort
             });
             sites.push({ parent: node, key });

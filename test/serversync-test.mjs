@@ -20,7 +20,8 @@ import { chromium } from "playwright";
 //     devices each changing a different one keep both, a deletion travels
 //   - the server keeps earlier copies, and restoring one through the options
 //     page brings back what a "delete everything" took, on both devices
-//   - /update/ hands out the update files without a login, and nothing else
+//   - /update/ hands out the update files (the .crx, and Zen's .xpi) without a
+//     login, and nothing else
 //   - a PUT that says gzip and isn't gets an answer, and one that inflates
 //     past the size limit is refused before it is inflated in full
 //   - wrong passwords sent all at once still get only ten guesses an address
@@ -199,6 +200,25 @@ try {
     )
   );
   const zipNoLogin = (await fetch(`${URL_}/download/xrntube.zip`)).status;
+  // Zen's half (since it updates itself): updates.json and the .xpi it names.
+  const xpiBytes = Buffer.from("PK not really an xpi, but bytes that must arrive untouched ".repeat(40));
+  const json = JSON.stringify({ addons: { "xrntube@example.invalid": { updates: [{ version: "9.9.9", update_link: "x", pad: "y".repeat(2000) }] } } });
+  writeFileSync(join(dir, "data", "update", "updates.json"), json);
+  writeFileSync(join(dir, "data", "update", "xrntube-9.9.9.xpi"), xpiBytes);
+  const jsonRes = await fetch(`${URL_}/update/updates.json`);
+  const xpiRes = await fetch(`${URL_}/update/xrntube-9.9.9.xpi`, { headers: { "Accept-Encoding": "gzip" } });
+  const xpiBody = Buffer.from(await xpiRes.arrayBuffer());
+  const xpiRefused = await Promise.all(["/update/.updates.json", "/update/missing.xpi", "/update/updates.json.part"].map((p) => fetch(URL_ + p).then((r) => r.status)));
+  jsonRes.status === 200 &&
+  /^application\/json/.test(jsonRes.headers.get("content-type")) &&
+  (await jsonRes.text()) === json &&
+  xpiRes.status === 200 &&
+  xpiRes.headers.get("content-type") === "application/x-xpinstall" &&
+  !xpiRes.headers.get("content-encoding") &&
+  xpiBody.equals(xpiBytes) &&
+  xpiRefused.every((s) => s === 404)
+    ? ok("/update/ serves Zen's updates.json and the .xpi without a login (the .xpi never gzipped), and no half-written .part")
+    : fail(`/update/ for Zen: json ${jsonRes.status} ${jsonRes.headers.get("content-type")}, xpi ${xpiRes.status} ${xpiRes.headers.get("content-type")} ${xpiRes.headers.get("content-encoding")} same=${xpiBody.equals(xpiBytes)}, refused ${xpiRefused}`);
   xmlRes.status === 200 &&
   /xml/.test(xmlRes.headers.get("content-type")) &&
   (await xmlRes.text()) === "<gupdate version='9.9.9'/>" &&

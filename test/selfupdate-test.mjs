@@ -4,7 +4,7 @@ import { join, dirname } from "path";
 import { createHash, createPublicKey, generateKeyPairSync, verify } from "crypto";
 import { inflateRawSync } from "zlib";
 import { chromium } from "playwright";
-import { packageFiles, withUpdateUrl, zip, crx3, extensionId, updateManifest, compareVersions, releaseVersion, CRX3_SIGNED_PREFIX } from "../scripts/crx.mjs";
+import { packageFiles, withUpdateUrl, withGeckoUpdateUrl, zip, crx3, extensionId, updateManifest, geckoUpdateManifest, geckoOfferedVersion, compareVersions, releaseVersion, CRX3_SIGNED_PREFIX } from "../scripts/crx.mjs";
 
 // The extension updating itself, offline:
 //   - the signed .crx `npm run release` builds: a CRX3 header whose
@@ -15,6 +15,10 @@ import { packageFiles, withUpdateUrl, zip, crx3, extensionId, updateManifest, co
 //     the same, refused when the server's is newer than this checkout's
 //   - an installed copy reads updates.xml before asking the browser, and asks
 //     only when it lists a newer version (the browser throttles its checks)
+//   - Zen's .xpi: every shipped file, gecko.update_url in its manifest (and
+//     neither that nor update_url in the repo's), and an updates.json naming
+//     the add-on id, version, .xpi and its hash; an .xpi install reads
+//     updates.json and reports a newer version as waiting (Zen installs it)
 //   - an unpacked copy (the laptop) reloads itself when its folder's manifest
 //     names another version: from options → Sync → Check now, and from the
 //     check every start of the worker makes; a check with nothing new is a
@@ -219,6 +223,73 @@ try {
   new Function(`${lift("offeredVersion")}return offeredVersion;`)()(other, ID) === ""
     ? ok("an updates.xml that lists another extension offers this one nothing")
     : fail("offeredVersion read another app's version");
+
+  // ---- 1c. Zen's .xpi and updates.json ----
+  // Zen took a new version only when one was installed by hand. The release
+  // .xpi names updates.json on the server, which Zen polls like a .crx install
+  // polls updates.xml.
+  const JSON_URL = "https://example.invalid/xrntube/update/updates.json";
+  const repoManifest = JSON.parse(readFileSync(join(EXT_PATH, "manifest.json"), "utf8"));
+  const GECKO_ID = repoManifest.browser_specific_settings.gecko.id;
+  const xpi = zip(withGeckoUpdateUrl(shipped, JSON_URL));
+  const inXpi = unzip(xpi);
+  const xm = JSON.parse(inXpi["manifest.json"]);
+  const sameInXpi = shipped.every(([name, data]) => name === "manifest.json" || (inXpi[name] && inXpi[name].equals(data)));
+  Object.keys(inXpi).length === shipped.length &&
+  sameInXpi &&
+  xm.browser_specific_settings.gecko.update_url === JSON_URL &&
+  xm.browser_specific_settings.gecko.id === GECKO_ID &&
+  xm.browser_specific_settings.gecko.strict_min_version === repoManifest.browser_specific_settings.gecko.strict_min_version &&
+  JSON.stringify(xm.browser_specific_settings.gecko_android) === JSON.stringify(repoManifest.browser_specific_settings.gecko_android) &&
+  !xm.update_url &&
+  xm.version === repoManifest.version &&
+  !repoManifest.browser_specific_settings.gecko.update_url &&
+  !repoManifest.update_url
+    ? ok(`the .xpi: all ${shipped.length} shipped files, gecko.update_url in its manifest beside the same add-on id; the repo's manifest names no update address`)
+    : fail(`xpi: ${Object.keys(inXpi).length}/${shipped.length} files, same=${sameInXpi}, gecko=${JSON.stringify(xm.browser_specific_settings)}, update_url=${xm.update_url}`);
+
+  const json = geckoUpdateManifest({ id: GECKO_ID, version: xm.version, link: "https://example.invalid/xrntube/update/x.xpi", xpi });
+  const entry = JSON.parse(json).addons[GECKO_ID].updates[0];
+  entry.version === xm.version &&
+  entry.update_link === "https://example.invalid/xrntube/update/x.xpi" &&
+  entry.update_hash === "sha256:" + createHash("sha256").update(xpi).digest("hex") &&
+  geckoOfferedVersion(json, GECKO_ID) === xm.version &&
+  geckoOfferedVersion(json, "other@example.invalid") === null
+    ? ok("updates.json names the add-on id, the version, the .xpi and its sha256 (Mozilla's format)")
+    : fail("updates.json: " + json);
+
+  const checkGecko = async ({ running, served, offeredTo = GECKO_ID }) => {
+    let asked = 0;
+    const chrome = {
+      runtime: {
+        id: GECKO_ID,
+        getManifest: () => ({ version: running, browser_specific_settings: { gecko: { id: GECKO_ID, update_url: JSON_URL } } })
+        // Firefox has no requestUpdateCheck.
+      },
+      management: { getSelf: async () => ({ installType: "normal" }) }
+    };
+    const fetch = async (url) => {
+      asked++;
+      if (served === null) throw new TypeError("NetworkError");
+      if (url !== JSON_URL) return { ok: false, json: async () => ({}) };
+      return { ok: true, json: async () => JSON.parse(geckoUpdateManifest({ id: offeredTo, version: served, link: "https://example.invalid/x.xpi", xpi })) };
+    };
+    const run = new Function(
+      "chrome",
+      "fetch",
+      `const WORKER_VERSION_KEY = "bt_worker_version";${lift("checkForUpdate")}${lift("offeredVersion")}${lift("geckoOfferedVersion")}${lift("versionNewer")}return checkForUpdate();`
+    );
+    const res = await run(chrome, fetch);
+    return { status: res.status, version: res.version, asked };
+  };
+  const zSame = await checkGecko({ running: "2.2.3", served: "2.2.3" });
+  const zNewer = await checkGecko({ running: "2.2.9", served: "2.2.10" });
+  const zDown = await checkGecko({ running: "2.2.3", served: null });
+  const zOther = await checkGecko({ running: "2.2.3", served: "9.9.9", offeredTo: "other@example.invalid" });
+  zNewer.status === "update_waiting" && zNewer.version === "2.2.10" && zNewer.asked === 1 &&
+  zSame.status === "no_update" && zDown.status === "unreachable" && zOther.status === "no_update"
+    ? ok("an .xpi install reads updates.json: a newer version (2.2.10 over 2.2.9) is waiting, the same or another add-on's is up to date, no answer is unreachable")
+    : fail(`gecko check: ${JSON.stringify({ zSame, zNewer, zDown, zOther })}`);
 } catch (e) {
   fail(e.stack || String(e));
 }
