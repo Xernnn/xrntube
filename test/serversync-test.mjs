@@ -36,6 +36,8 @@ import { chromium } from "playwright";
 //   - a connection that goes quiet is let go
 //   - only so many connections at once: one more is answered 503, and the
 //     server serves again when one ends
+//   - connections that come together while the server is busy all wait their
+//     turn, none tried again a second later
 //   - a request with no password isn't held for the 2 s a wrong one is
 //   - a user name that isn't there costs a bcrypt check like a wrong password
 //   - a request line that doesn't parse gets its 400
@@ -171,6 +173,27 @@ try {
       for (const s of quiet) s.destroy();
       await healthy();
       await new Promise((r) => setTimeout(r, 300)); // the rest of the threads see their callers gone
+    }
+
+    // ---- connections that come together all wait their turn ----
+    // Python's server lets five wait. The sixth was tried again a second later,
+    // or cut off. The server is stopped (SIGSTOP), so it accepts none of them.
+    const together = 50; // fewer than the cap, or some would be answered 503 afterwards
+    const waiting = [];
+    let letIn = 0;
+    server.kill("SIGSTOP");
+    try {
+      for (let i = 0; i < together; i++) waiting.push(quietConn().then((sock) => (letIn++, sock)));
+      // A try that finds no room is repeated after a second: later than this looks.
+      for (let i = 0; i < 14 && letIn < together; i++) await new Promise((r) => setTimeout(r, 50));
+      letIn === together
+        ? ok(`${together} connections made while the server is busy are all let in`)
+        : fail(`${together} connections made while the server is busy: ${letIn} let in, the rest left to try again`);
+    } finally {
+      server.kill("SIGCONT");
+      for (const w of waiting) (await w).destroy();
+      await healthy();
+      await new Promise((r) => setTimeout(r, 300));
     }
   }
 
