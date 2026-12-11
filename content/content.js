@@ -122,6 +122,9 @@
   // as before; the real values arrive async from chrome.storage.sync just after
   // document_start (see the loader near the bottom).
   let settings = { ...DEFAULT_SETTINGS };
+  // Whether the switches and keywords have been read. Until then `settings` is
+  // the defaults, and nothing may be removed on them: remove() can't be undone.
+  let settingsLoaded = false;
   // Every removable thing has its own switch (see SETTING_GROUPS). These are
   // the groups a scrub covers: the scrub bails early only when *nothing* in
   // its group is on, then checks each key where it acts.
@@ -2303,7 +2306,7 @@
 
   function processRenderer(el) {
     if (el.dataset.btChecked === "1") return;
-    if (settings.membersOnlyTiles && isMembersOnlyTile(el)) {
+    if (settingsLoaded && settings.membersOnlyTiles && isMembersOnlyTile(el)) {
       const shelf = findShelfAncestor(el);
       dbg("removed", el.tagName.toLowerCase(), "— members-only");
       noteSwitchHidden(1, "members-only videos");
@@ -2312,7 +2315,7 @@
       return;
     }
     const info = extractInfo(el);
-    if (settings.hideMixes && info && info.isMix) {
+    if (settingsLoaded && settings.hideMixes && info && info.isMix) {
       const shelf = findShelfAncestor(el);
       dbg("removed", el.tagName.toLowerCase(), "— Mix");
       noteSwitchHidden(1, "Mixes");
@@ -2331,7 +2334,9 @@
       if (shelf) scheduleShelfPrune(shelf);
       return;
     }
-    if (blocklistLoaded) {
+    // Not before the switches and keywords are read either: the sweep that
+    // follows them (see the loader) skips a tile already marked.
+    if (blocklistLoaded && settingsLoaded) {
       // Don't lock in "checked" while a filter is active and the thing it
       // needs hasn't hydrated yet — recheckHydratingTiles() comes back for
       // these. A tile marked checked is never looked at again, so getting this
@@ -3408,7 +3413,9 @@
   // waits for the feature toggles to load (settingsLoaded) — otherwise a
   // Shorts/related/etc. removal a user has *turned off* would still fire once
   // before their settings arrive, and remove() can't be undone.
+  // The observer and the heartbeat ask for it too, so the wait is here.
   function runExtras() {
+    if (!settingsLoaded) return;
     scrubShorts(document.documentElement);
     scrubGuide(document.documentElement);
     scrubMasthead(document.documentElement);
@@ -3434,7 +3441,6 @@
   }
 
   // ---------- feature toggles (chrome.storage.sync: bt_settings) ----------
-  let settingsLoaded = false;
   function applySettings(next) {
     settings = resolveSettings(next); // expands legacy coarse keys too
     staticInstantHideCSS = buildStaticCSS();
@@ -3505,6 +3511,8 @@
         applyKeywords(got[KEYWORDS_KEY]);
         applySettings(got[SETTINGS_KEY]);
         settingsLoaded = true;
+        // Tiles that came before the switches and keywords were judged without them.
+        sweep(document.documentElement);
         runExtras();
         showSentLine();
       });
