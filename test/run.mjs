@@ -1,7 +1,7 @@
 // Runs every test/*-test.mjs in a child process, in series, and reports a
 // summary. Each test prints `ok:` / `FAIL:` lines and exits non-zero on any
 // failure (that's the whole contract — see test/README.md).
-import { readdirSync } from "fs";
+import { readdirSync, rmSync } from "fs";
 import { spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
@@ -30,6 +30,10 @@ for (const f of files) {
   do {
     process.stdout.write(`\n\x1b[1m=== ${f}${attempt ? " (2nd try)" : ""} ===\x1b[0m\n`);
     r = spawnSync("node", [join(dir, f)], { stdio: "inherit", timeout: 5 * 60 * 1000 });
+    // The browser profile it made, named after its process: 43 of them a run stayed in /tmp.
+    for (const left of readdirSync("/tmp").filter((d) => d.startsWith(`bt-test-${r.pid}-`))) {
+      rmSync(join("/tmp", left), { recursive: true, force: true, maxRetries: 3 });
+    }
   } while (r.status !== 0 && attempt++ < retries);
   results.push({ f, ok: r.status === 0, retried: attempt > 0, status: r.status, timedOut: r.error?.code === "ETIMEDOUT" });
 }
