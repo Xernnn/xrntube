@@ -861,6 +861,10 @@ class Server(ThreadingHTTPServer):
     once. One more is answered 503 and closed by the thread that accepts connections, which starts
     no thread for it."""
 
+    # How many may wait to be accepted. Five, the default, is fewer than can come together: the sixth
+    # waited a second for its next try, or was cut off.
+    request_queue_size = 128
+
     BUSY_TEXT = b"too many connections at once; try again shortly"
     BUSY = (
         "HTTP/1.0 503 Service Unavailable\r\n"
