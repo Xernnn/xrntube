@@ -3893,6 +3893,28 @@
     if (text) showToast(text, null, SENT_LINE_MS);
   }
 
+  /**
+   * I71 for xrnrule: put every channel key of the video (or channel page) on
+   * `documentElement` so another extension on the same page can read it without
+   * messaging. Cleared when this page names none. Keys are as xrntube already
+   * keys them (@handle lowercased, or UC…).
+   */
+  function markPageChannels(channels) {
+    const root = document.documentElement;
+    if (!root) return;
+    const keys = [];
+    const seen = new Set();
+    for (const c of channels || []) {
+      const key = typeof c === "string" ? c : c && c.key;
+      if (!key || typeof key !== "string" || key.length > 64 || seen.has(key)) continue;
+      seen.add(key);
+      keys.push(key);
+      if (keys.length >= 8) break;
+    }
+    if (keys.length) root.setAttribute("data-xrntube-channels", keys.join(" "));
+    else root.removeAttribute("data-xrntube-channels");
+  }
+
   function checkCurrentPageAndRedirect() {
     // Home and Shorts as destinations — gone entirely when their toggle is on,
     // regardless of the blocklist; sent straight to Subscriptions.
@@ -3914,6 +3936,8 @@
       return;
     }
     const target = getCurrentPageTarget(true);
+    // Mark for xrnrule (and clear when this page has no channel of its own).
+    markPageChannels(target.channels);
     if (target.channels.some((c) => isAllowlisted(c.key))) return; // allow-list wins
     const ageDays = blockIndex.anyAgeRule && target.videoId ? currentPageAgeDays(target.videoId) : null;
     let why = null;
@@ -3952,6 +3976,7 @@
         location.pathname.match(VIDEO_ID_FROM_SHORTS_RE) ||
         location.pathname.match(VIDEO_ID_FROM_PATH_RE);
       if (!still || still[1] !== videoId) return;
+      markPageChannels([{ key: res.channelKey }]);
       if (channelBlocks(blockedEntryFor(res.channelKey), videoId, null)) {
         dbg("bouncing off blocked page (channel resolved via oEmbed):", res.channelKey);
         bounce({ kind: "c", id: res.channelKey });
