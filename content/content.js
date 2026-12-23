@@ -2068,8 +2068,8 @@
       label: "Undo",
       run: async () => {
         await sent;
-        await askBackground(unblockMsg);
-        showToast("Unblocked — it'll be back the next time YouTube loads this list.");
+        const res = await askBackground(unblockMsg);
+        showToast(res && res.ok ? "Unblocked — it'll be back the next time YouTube loads this list." : "Not saved. Reload the page and try again.");
       }
     });
   }
