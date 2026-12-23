@@ -306,6 +306,8 @@ self.XrnTube.SETTING_GROUPS = [
     label: "Left sidebar",
     desc: "Entries in the guide. Subscriptions and Library always stay.",
     items: [
+      // Starts off: it takes the full guide, subscriptions list and all, away.
+      { key: "sidebarCollapsed", default: false, label: "Keep it collapsed", desc: "Only the narrow rail of icons, with no button to open the full sidebar." },
       { key: "sidebarHome", label: "Home", desc: "" },
       { key: "sidebarShorts", label: "Shorts", desc: "" },
       { key: "sidebarExplore", label: "Explore", desc: "" },
@@ -376,7 +378,7 @@ self.XrnTube.SETTING_GROUPS = [
     items: [
       {
         key: "blockInEmbeds",
-        // The only leaf that starts OFF. Everything else here changes
+        // Starts OFF. Nearly everything else here changes
         // youtube.com, which you opened deliberately; this one reaches into
         // every other site you visit, so it has to be a choice you make rather
         // than one you discover.

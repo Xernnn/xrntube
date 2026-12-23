@@ -29,9 +29,9 @@ await opt.waitForTimeout(150);
 // --- 1. every toggle renders, all on by default ---
 const nSwitches = await opt.locator("#settings-list .switch").count();
 const nChecked = await opt.locator("#settings-list .switch input:checked").count();
-nSwitches === 40 && nChecked === 39
-  ? ok("40 toggles render; 39 on by default (blockInEmbeds is opt-in)")
-  : fail(`40 toggles: ${nSwitches} rendered, ${nChecked} checked`);
+nSwitches === 41 && nChecked === 39
+  ? ok("41 toggles render; 39 on by default (blockInEmbeds and sidebarCollapsed are opt-in)")
+  : fail(`41 toggles: ${nSwitches} rendered, ${nChecked} checked`);
 
 const setToggle = async (key, on) => {
   // A key may name one switch or several — the coarse toggles this suite used
@@ -154,11 +154,11 @@ await opt.locator("#settings-reset").click();
 await opt.waitForTimeout(200);
 const afterReset = await opt.evaluate(() => chrome.storage.sync.get("bt_settings"));
 // Reset restores DEFAULTS, which is not the same as "everything on":
-// blockInEmbeds is opt-in and must come back off.
+// blockInEmbeds and sidebarCollapsed are opt-in and must come back off.
 const resetSettings = afterReset.bt_settings;
-const offAfterReset = Object.entries(resetSettings).filter(([, v]) => v !== true).map(([k]) => k);
-JSON.stringify(offAfterReset) === JSON.stringify(["blockInEmbeds"])
-  ? ok("Reset to defaults -> every toggle on except the opt-in blockInEmbeds")
+const offAfterReset = Object.entries(resetSettings).filter(([, v]) => v !== true).map(([k]) => k).sort();
+JSON.stringify(offAfterReset) === JSON.stringify(["blockInEmbeds", "sidebarCollapsed"])
+  ? ok("Reset to defaults -> every toggle on except the two opt-in ones")
   : fail(`reset didn't restore defaults, off after reset: ${JSON.stringify(offAfterReset)}`);
 
 await opt.waitForTimeout(300);

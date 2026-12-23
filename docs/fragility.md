@@ -10,7 +10,7 @@ it names.
   videos are fully reachable there. Adding it is not a one-line manifest
   edit — YouTube Music's DOM shares almost nothing with the `ytd-*` tags
   `RENDERER_SELECTOR` targets.
-- **Third-party embeds are opt-in** (`blockInEmbeds`, the only leaf that ships
+- **Third-party embeds are opt-in** (`blockInEmbeds`, one of two leaves that ship
   OFF). `content_scripts.all_frames` is `true`, but `matches` is still
   youtube.com, plus `youtube-nocookie.com/embed/*` (the "privacy-enhanced"
   player a site may embed instead; a page there opened on its own takes the

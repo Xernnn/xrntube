@@ -570,7 +570,7 @@ blocklist-driven. Each is gated on its own **feature toggle**, and the
 toggles are a two-level tree (`SETTING_GROUPS` in `shared/constants.js`):
 nine groups, and **one leaf per thing removed** — 40 of them. Only leaves are
 stored (flat, in `chrome.storage.sync` under `SETTINGS_KEY` / `bt_settings`).
-All default `true` **except `blockInEmbeds`**, which ships off because it is
+All default `true` **except `sidebarCollapsed`** (it takes the whole guide away) **and `blockInEmbeds`**, which ships off because it is
 the only leaf that affects sites other than YouTube; a leaf opts out with
 `default: false` in the tree and `DEFAULT_SETTINGS` is derived from that; a group's master switch in the options UI is *derived*
 from its leaves, never persisted, so it cannot disagree with what is applied.
@@ -607,6 +607,9 @@ per call for exactly that reason. The groups and what they gate:
   label), `sidebarExplore`, `sidebarMoreFromYouTube`, `sidebarReportHistory`,
   `sidebarFooter`. `sidebarMoreFromYouTube` also hides the collapsed guide's
   "More" entry (the last one, its link a bare `#`), by CSS only.
+  `sidebarCollapsed` hides the guide drawer and its button by CSS, and
+  `keepGuideShut()` clicks that button once when `ytd-app` says the guide is
+  open (`guide-persistent-and-visible`); YouTube remembers it from there.
 - **Top bar** — `mastheadCreate`, `mastheadNotifications`, `hideVoiceSearch`,
   `hideSearchSuggestions`, `accountButtonOnHover`.
 - **AI features** — `hideAskYouTube` (the chat button beside the search box
@@ -639,7 +642,14 @@ wide screens). The inner chain (`#player-container` etc.) is forced to fill
 that capped column with zero right padding (YouTube's JS had sized it for the
 2-column layout, leaving a right gap), and `overflow-x: clip` on `ytd-app`
 stops the page ever scrolling sideways — without that, at some widths a
-scrollbar appears and arrow keys pan the page instead of seeking.
+scrollbar appears and arrow keys pan the page instead of seeking. The body's
+`overflow-x: hidden` (it is the window's) backs that up against a touchpad:
+in the dark theme the glow around a *playing* video is wider than the window.
+The player alone is narrowed again by the video's shape
+(`--ytd-watch-flexy-width-ratio` / `-height-ratio`, which YouTube sets once
+the video loads): its height is its width by that shape, so a square video at
+the 16:9 width ran far below the fold. A signed-out test browser gets no
+playing video, so `steady-player` sets the shape and the glow itself.
 `[theater]` is left alone.
 
 All of the above `scrub*` / `retargetLogo` / `scrubOwnChannelPage` /
@@ -1011,7 +1021,7 @@ Holds the message-type enum, the storage keys (`STORAGE.BLOCKLIST_KEY`,
 (`SYNC.*` — poll period, push debounce), and the feature-toggle
 contract — `SETTINGS_KEY` = `bt_settings`, `SETTING_GROUPS` (the two-level
 toggle tree), `DEFAULT_SETTINGS` (40 leaf booleans derived from the tree —
-all `true` bar the opt-in `blockInEmbeds`), `LEGACY_SETTING_MAP` and
+all `true` bar the opt-in `blockInEmbeds` and `sidebarCollapsed`), `LEGACY_SETTING_MAP` and
 `resolveSettings()`. Loaded as a plain script
 everywhere (`importScripts` in the service worker, `<script src>` in HTML
 pages, first entry in the manifest's `content_scripts.js` array) and
