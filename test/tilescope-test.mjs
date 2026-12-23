@@ -79,6 +79,7 @@ const liftedInfo = [
   ),
   "const { PLAYLIST_ID_RE, isMixId } = self.XrnTube;",
   grabConst("LIST_ID_RE"),
+  grabConst("isSongStartingAMix"),
   grabFrom(src, "content.js", /\n  const PLAYLIST_ROW_TAGS =[\s\S]*?;\n/, "const PLAYLIST_ROW_TAGS"),
   grabConst("pageListId"),
   grabFn("tileListId"),
@@ -363,6 +364,17 @@ const mixInfo = await infoFor(
 mixInfo && mixInfo.isMix === true && mixInfo.isPlaylist === true && mixInfo.playlistId === "RDmixseedv01" && mixInfo.videoId === null
   ? ok("a Mix lockup is a playlist with its RD… id, not its first video")
   : fail(`Mix lockup came back as ${JSON.stringify(mixInfo)}`);
+
+// An ordinary song: its link starts a Mix too, and `pp=` tells it apart.
+const songInfo = await infoFor(
+  `<ytd-video-renderer>
+     <a href="/watch?v=songvideo01&list=RDsongvideo01&start_radio=1&pp=ygUFbXVzaWM%3D">thumb</a>
+     <h3><a href="/watch?v=songvideo01&list=RDsongvideo01&start_radio=1&pp=ygUFbXVzaWM%3D">A song</a></h3>
+   </ytd-video-renderer>`
+);
+songInfo && songInfo.isMix === false && songInfo.isPlaylist === false && songInfo.playlistId === null && songInfo.videoId === "songvideo01"
+  ? ok("a song whose link starts a Mix is that video")
+  : fail(`song tile came back as ${JSON.stringify(songInfo)}`);
 
 // A row of a list is a video in it: its list id is never the tile's own.
 const rowInfo = await infoFor(

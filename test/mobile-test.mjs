@@ -144,12 +144,12 @@ await p.evaluate(() => window.scrollBy(0, 1500));
 await p.waitForTimeout(2000);
 const watch = await p.evaluate(() => {
   const vis = (e) => e.getClientRects().length > 0;
-  const labels = [...document.querySelectorAll("ytm-slim-video-action-bar-renderer button")].filter(vis).map((b) => (b.getAttribute("aria-label") || "").toLowerCase());
+  const labels = [...document.querySelectorAll(":is(ytm-slim-video-action-bar-renderer, yt-compactify-video-action-bar-view-model) button")].filter(vis).map((b) => (b.getAttribute("aria-label") || "").toLowerCase());
   return {
     related: [...document.querySelectorAll("ytm-single-column-watch-next-results-renderer :is(ytm-video-with-context-renderer, yt-lockup-view-model)")].filter(vis).length,
     teaser: [...document.querySelectorAll("comments-entry-point-teaser-view-model, ytm-comments-entry-point-header-renderer")].some(vis),
     like: labels.some((l) => l.startsWith("like this video")),
-    leftover: labels.filter((l) => ["share", "save to playlist", "save", "report"].includes(l))
+    leftover: labels.filter((l) => ["share", "save to playlist", "save", "report", "more actions"].includes(l))
   };
 });
 watch.related === 0 && watch.teaser
@@ -214,6 +214,34 @@ const samePage = await p.evaluate(() => window.__btSamePage === 1).catch(() => f
 /\/feed\/subscriptions/.test(p.url()) && samePage && docLoads.length === 0
   ? ok("tapping the logo → Subscriptions in one in-app hop (no reload)")
   : fail(`logo tap: url=${p.url()} samePage=${samePage} docLoads=${JSON.stringify(docLoads)}`);
+
+// Every page after the first brings its own top bar, whose logo pointed Home
+// again: Home loaded and showed before Subscriptions did.
+await p.goBack();
+await p.waitForTimeout(2500);
+await p.locator("ytm-pivot-bar-item-renderer [role=tab]").last().tap(); // in-app, to a page with a new top bar
+await p.waitForTimeout(2500);
+const reloads = [];
+const onReq2 = (r) => {
+  if (r.resourceType() === "document" && r.frame() === p.mainFrame()) reloads.push(r.url());
+};
+await p.evaluate(() => {
+  window.__btSeen = [];
+  const look = () => {
+    if (location.pathname === "/" || document.querySelector('[tab-identifier="FEwhat_to_watch"]')) window.__btSeen.push(location.pathname);
+    requestAnimationFrame(look);
+  };
+  look();
+});
+const from = p.url();
+p.on("request", onReq2);
+await p.tap("ytm-home-logo .mobile-topbar-header-endpoint");
+await p.waitForTimeout(4000);
+p.off("request", onReq2);
+const seenHome = await p.evaluate(() => window.__btSeen).catch(() => ["reloaded"]);
+/\/feed\/subscriptions/.test(p.url()) && seenHome && seenHome.length === 0 && reloads.length === 0
+  ? ok(`…and again after moving about in the app (from ${new URL(from).pathname}): Home never shown, no reload`)
+  : fail(`second logo tap: from=${from} url=${p.url()} home=${JSON.stringify(seenHome && seenHome.slice(0, 2))} reloads=${JSON.stringify(reloads)}`);
 
 errs.length === 0 ? ok("no page errors") : fail("page errors: " + errs.slice(0, 2).join(" | "));
 await ctx.close();

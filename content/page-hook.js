@@ -173,9 +173,12 @@
   // The top bar is built once per page load, from ytInitialData. A switch
   // that arrives after that is too late for the data, so on desktop the
   // rendered element's own `data` is patched instead (Polymer re-renders the
-  // href from it). Mobile's logo has no such property; there the nav guard's
-  // bounce remains the fallback.
+  // href from it). Mobile's logo has no such property, and its top bar is not
+  // built once: every in-app navigation's response brings a new one, whose
+  // logo points Home again. So there the navigation itself is turned as it
+  // starts (turnPhoneNavigation below).
   let logoToSubscriptions = false;
+  let redirectHomepage = false;
   const SUBSCRIPTIONS_ENDPOINT = {
     commandMetadata: {
       webCommandMetadata: {
@@ -207,6 +210,55 @@
       if (browseId && browseId !== "FEsubscriptions") el.data = { ...d, endpoint: toSubscriptions(d.endpoint) };
     }
   }
+
+  // m.youtube.com announces a navigation as `state-navigatestart`, before it
+  // asks for anything, and then follows the very object it announced. Changed
+  // here, Home is never requested or drawn, and nothing reloads. It has to be
+  // in this world: content.js would only get a copy.
+  // With only the logo's switch on, the bottom bar's Home tab still goes Home.
+  let logoTappedAt = -Infinity;
+  window.addEventListener(
+    "click",
+    (e) => {
+      if (e.target && e.target.closest && e.target.closest("ytm-home-logo")) logoTappedAt = performance.now();
+    },
+    true
+  );
+  function turnPhoneNavigation(e) {
+    const d = e.detail;
+    const endpoint = d && d.endpoint;
+    if (!endpoint || typeof endpoint !== "object") return;
+    if (!redirectHomepage && !(logoToSubscriptions && performance.now() - logoTappedAt < 1000)) return;
+    const browseId = endpoint.browseEndpoint && endpoint.browseEndpoint.browseId;
+    if (browseId !== "FEwhat_to_watch" && !HOME_PATH.test(String(d.href))) return;
+    Object.assign(endpoint, JSON.parse(JSON.stringify(SUBSCRIPTIONS_ENDPOINT)));
+    turning = true;
+  }
+  // The announced `href` can't be changed, and the router writes it to the
+  // address bar until the answer is in: "/" for some 200 ms, in which
+  // content.js could take the page for Home and reload it.
+  const HOME_PATH = /^\/(?:[?#]|$)/;
+  let turning = false;
+  if (location.hostname === "m.youtube.com") {
+    const pushState = history.pushState;
+    history.pushState = function (state, title, url) {
+      const home = turning && HOME_PATH.test(String(url));
+      turning = false;
+      return pushState.call(this, state, title, home ? SUBSCRIPTIONS_ENDPOINT.commandMetadata.webCommandMetadata.url : url);
+    };
+  }
+  window.addEventListener(
+    "state-navigatestart",
+    (e) => {
+      turning = false;
+      try {
+        turnPhoneNavigation(e);
+      } catch (err) {
+        dbg("could not turn the navigation", err);
+      }
+    },
+    true
+  );
 
   // ---------- reading YouTube's JSON ----------
 
@@ -1141,6 +1193,7 @@
         // Same late chance as the blocklist below, for a switch that arrives
         // after ytInitialData was written.
         if (!chaptersWas && hideAutoChapters && rawInitialData) stripAutoChaptersFrom(rawInitialData, "ytInitialData (late)");
+        redirectHomepage = !!d.redirectHomepage;
         const logoWas = logoToSubscriptions;
         logoToSubscriptions = !!d.logoToSubscriptions;
         if (!logoWas && logoToSubscriptions) {

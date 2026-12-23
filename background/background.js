@@ -520,6 +520,9 @@ const DNR_RULE_ID_BASE_EMBED = 300000;
 const DNR_RULE_ID_BASE_CHANNEL = 500000;
 const DNR_RULE_ID_HOME = 900001;
 const DNR_RULE_ID_SHORTS = 900002;
+// The same two on m.youtube.com, landing on m.: through www it was two page loads.
+const DNR_RULE_ID_HOME_PHONE = 900003;
+const DNR_RULE_ID_SHORTS_PHONE = 900004;
 
 // DNR is only the no-flash optimisation for *direct* navigation to a blocked
 // URL — content.js's checkCurrentPageAndRedirect() / yt-navigate-start guards
@@ -544,7 +547,7 @@ const DNR_CHANNEL_KEY_RE = /^(UC[\w-]{22}|@[\w.\-%]+)$/;
 // Where blocked content — and now the homepage and Shorts entirely — get
 // redirected to at the network layer, before YouTube renders anything. One
 // definition, in shared/constants.js, shared with content.js's own redirect.
-const { SAFE_LANDING_URL, PLAYLIST_ID_RE, sentHash } = self.XrnTube;
+const { SAFE_LANDING_URL, PHONE_LANDING_URL, PLAYLIST_ID_RE, sentHash } = self.XrnTube;
 
 async function getSettings() {
   const res = await chrome.storage.sync.get({ [SETTINGS_KEY]: null });
@@ -710,7 +713,16 @@ async function rebuildDnrRules(state) {
       priority: 1,
       action: { type: "redirect", redirect: { url: SAFE_LANDING_URL } },
       condition: {
-        regexFilter: "^https://(www\\.|m\\.)?youtube\\.com/(\\?[^#]*)?$",
+        regexFilter: "^https://(www\\.)?youtube\\.com/(\\?[^#]*)?$",
+        resourceTypes: ["main_frame"]
+      }
+    });
+    addRules.push({
+      id: DNR_RULE_ID_HOME_PHONE,
+      priority: 1,
+      action: { type: "redirect", redirect: { url: PHONE_LANDING_URL } },
+      condition: {
+        regexFilter: "^https://m\\.youtube\\.com/(\\?[^#]*)?$",
         resourceTypes: ["main_frame"]
       }
     });
@@ -722,6 +734,16 @@ async function rebuildDnrRules(state) {
       action: { type: "redirect", redirect: { url: SAFE_LANDING_URL } },
       condition: {
         urlFilter: "||youtube.com/shorts/",
+        excludedRequestDomains: ["m.youtube.com"],
+        resourceTypes: ["main_frame"]
+      }
+    });
+    addRules.push({
+      id: DNR_RULE_ID_SHORTS_PHONE,
+      priority: 1,
+      action: { type: "redirect", redirect: { url: PHONE_LANDING_URL } },
+      condition: {
+        urlFilter: "||m.youtube.com/shorts/",
         resourceTypes: ["main_frame"]
       }
     });
@@ -859,6 +881,27 @@ function verifyChannelInfo(key, info) {
   return info;
 }
 
+// The header as drawn since December 2026: one row, the handle and then both
+// counts as a single text, "21.5M1.8K", with an icon in place of each word. The
+// person icon leads it and the video icon sits at `startIndex`, where the
+// subscribers end. Icons, not words, so it reads the same in every language.
+// Null when the header isn't this one; "hidden" when it is and has no person.
+function iconRowSubs(head) {
+  const parts = head.split('{"text":{"content":"').slice(1);
+  let iconRow = false;
+  for (const part of parts) {
+    const icon = part.match(/"leadingIcon":\{.*?"icon":"(YTICON_[A-Z0-9_]+)"/s);
+    if (!icon) continue;
+    iconRow = true;
+    if (!/_PERSON/.test(icon[1])) continue;
+    const text = (part.match(/^((?:[^"\\]|\\.)*)"/) || [])[1] || "";
+    const cut = part.match(/^(?:[^"\\]|\\.)*","attachmentRuns":\[\{"startIndex":(\d+)/);
+    const subs = (cut ? text.slice(0, Number(cut[1])) : text).replace(/\s+/g, " ").trim();
+    if (/\d/.test(subs)) return subs;
+  }
+  return iconRow ? "hidden" : null;
+}
+
 function parseChannelHtml(html) {
   // The channel's own header. Everything read from inside it describes THIS
   // channel; everything outside it may describe anyone whose video or channel
@@ -888,6 +931,7 @@ function parseChannelHtml(html) {
     if (t && /\d/.test(t) && !/^@/.test(t)) subs = t.replace(/\s+/g, " ").trim();
   }
   if (!subs && rows) subs = "hidden";
+  if (!subs) subs = iconRowSubs(head);
 
   // Ordered most- to least-authoritative, and page-identity sources only.
   // "canonicalBaseUrl" is LAST because it is not unique to this page: every
