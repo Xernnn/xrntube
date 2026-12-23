@@ -122,6 +122,13 @@ it names.
   `npm run test:canary` (a weekly systemd timer once installed) runs
   `datalayer-live-test` and four other selector-heavy files on this machine,
   with a desktop notification when they fail.
+- **Subscriber counts are read from two different pages.** A laptop's channel
+  page writes `ytInitialData` as plain JSON; a phone is redirected to
+  m.youtube.com, which writes it as one quoted string with every quote and
+  brace as `\x22`, `\x7b`. `plainPage()` in `background/background.js` decodes
+  the second. The two also draw the header differently (icons for words on
+  one, "21.5M subscribers" on the other), so a change to either breaks only
+  one kind of device. `subs-scrape-test` asks as both.
 - **The logo's click target is a JSON field.** `logoToSubscriptions` works by
   swapping `topbar.desktopTopbarRenderer.logo.topbarLogoRenderer.endpoint`
   (desktop) and `topbar.mobileTopbarRenderer.topbarLogo.topbarLogoRenderer

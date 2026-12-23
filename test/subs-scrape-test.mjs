@@ -30,9 +30,9 @@ const sandbox = {};
 sandbox.self = sandbox;
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(new URL("../shared/constants.js", import.meta.url), "utf8"), sandbox);
-const { scrapeChannelInfo, parseChannelHtml } = new Function(
+const { scrapeChannelInfo, parseChannelHtml, plainPage } = new Function(
   "self",
-  region + "\nreturn { scrapeChannelInfo, parseChannelHtml };"
+  region + "\nreturn { scrapeChannelInfo, parseChannelHtml, plainPage };"
 )(sandbox);
 
 const fail = (m) => {
@@ -97,9 +97,22 @@ merged.subs === "21.5M" && merged.handle === "@icons" && noVideos.subs === "57" 
 
 // No count found by an older scrape is asked for again, once; a number is kept.
 const { subsAttempted } = sandbox.XrnTube;
-!subsAttempted({ subsAt: 1, subsV: 2 }) && subsAttempted({ subsAt: 1, subsV: 3 }) && subsAttempted({ subs: "8K", subsAt: 1, subsV: 2 })
+!subsAttempted({ subsAt: 1, subsV: 2 }) && !subsAttempted({ subsAt: 1, subsV: 3 }) && subsAttempted({ subsAt: 1, subsV: 4 }) && subsAttempted({ subs: "8K", subsAt: 1, subsV: 2 })
   ? ok("only the channels that came back without a count are looked up again")
   : fail("which entries are looked up again");
+
+// The phone's page: the same data as one quoted string, quotes and braces escaped.
+const quoted = (json) =>
+  "<script>var ytInitialData = '" +
+  json.replace(/\\/g, "\\\\").replace(/["{}[\]&=<>']/g, (c) => "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0")) +
+  "';</script>";
+const phoneJson = "{" + OWN.replace("Real Channel", 'Real \\"Café\\" Channel') + "}";
+const phone = parseChannelHtml(plainPage(quoted(phoneJson)));
+plainPage(quoted(phoneJson)).includes(phoneJson) && phone.headed && phone.subs === "21.3M" && phone.handle === "@realchannel" && phone.name === 'Real "Café" Channel'
+  ? ok("the page a phone gets, one escaped string, reads the same")
+  : fail("phone page: " + JSON.stringify(phone));
+const plain = '<script>var ytInitialData = {"a":"it\'s \\\\x22 here"};</script>';
+plainPage(plain) === plain ? ok("a laptop's page is left as it is") : fail("a laptop's page was rewritten: " + plainPage(plain));
 
 // No header at all (a consent wall, a redirect to a non-channel page) must
 // report that, so the caller can pay for the full page instead of recording a
@@ -128,6 +141,32 @@ for (const [handle, ucid] of PAIRS) {
   (b.handle || "").toLowerCase() === handle.toLowerCase()
     ? ok(`${ucid} resolves to the right handle`)
     : fail(`${ucid} resolved to ${b.handle}, expected ${handle}`);
+}
+
+// ---- live: a phone is sent to m.youtube.com, and must read the same ----
+{
+  const laptopFetch = globalThis.fetch;
+  let landed = "";
+  globalThis.fetch = async (url, init = {}) => {
+    const res = await laptopFetch(url, {
+      ...init,
+      headers: { ...init.headers, "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36" }
+    });
+    landed = new URL(res.url).hostname;
+    return res;
+  };
+  try {
+    for (const [handle, ucid] of PAIRS) {
+      const got = await scrapeChannelInfo(handle);
+      landed === "m.youtube.com" && got && /^[\d.]+[KM]$/.test(got.subs || "") && got.ucid === ucid && (got.handle || "").toLowerCase() === handle.toLowerCase()
+        ? ok(`${handle} on a phone: ${got.subs}, the right channel`)
+        : fail(`${handle} on a phone (${landed}): ${JSON.stringify(got)}`);
+    }
+    const none = await scrapeChannelInfo("@bt-gone-channel-test-99182734");
+    none && none.gone ? ok("a 404 channel reports gone on a phone too") : fail(`a deleted channel on a phone: ${JSON.stringify(none)}`);
+  } finally {
+    globalThis.fetch = laptopFetch;
+  }
 }
 
 // ---- live: a channel everyone knows is enormous ----
