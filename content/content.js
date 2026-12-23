@@ -391,6 +391,15 @@
     sidebarMoreFromYouTube: `
       ytd-mini-guide-entry-renderer:last-of-type:has(> a[href="#"])
         { display: none !important; }`,
+    // The guide itself (a drawer) and the button that opens it. keepGuideShut()
+    // has YouTube fold an open one to its narrow rail; until it has, the page
+    // already stands where it will beside the rail.
+    sidebarCollapsed: `
+      ytd-masthead #guide-button,
+      ytd-app tp-yt-app-drawer#guide
+        { display: none !important; }
+      ytd-app[guide-persistent-and-visible] ytd-page-manager.ytd-app
+        { margin-left: var(--ytd-mini-guide-width, 72px) !important; }`,
     sidebarReportHistory: `
       ytd-guide-entry-renderer:has(> a[title="Report history" i])
         { display: none !important; }`,
@@ -600,7 +609,21 @@
         max-width: 100% !important;
         width: 100% !important;
       }
-      ytd-app { overflow-x: clip !important; }`,
+      /* The player's height is its width by the video's shape, so a video
+         squarer than 16:9 needs a narrower player to stay on screen. Only the
+         player: the title and comments keep the column. YouTube puts the
+         shape on ytd-watch-flexy, and 16:9 until it knows. */
+      ytd-watch-flexy:not([theater]) #player-container-outer {
+        max-width: min(100%, max(calc(240px * var(--ytd-watch-flexy-width-ratio, 16) / var(--ytd-watch-flexy-height-ratio, 9)), calc((100vh - 144px) * var(--ytd-watch-flexy-width-ratio, 16) / var(--ytd-watch-flexy-height-ratio, 9)))) !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
+      }
+      /* Nothing to pan to sideways. The glow around a playing video (dark
+         theme) is wider than the window once the player is widened. The clip
+         cuts it; the body's rule, which is the window's, keeps a touchpad
+         from moving the page whatever else sticks out. */
+      ytd-app { overflow-x: clip !important; }
+      body:has(> ytd-app) { overflow-x: hidden !important; }`,
     hideSearchSuggestions: `
       /* the autocomplete dropdown under the search box */
       .ytSearchboxComponentSuggestionsContainer,
@@ -1207,6 +1230,30 @@
         el.remove();
       }
     });
+  }
+
+  // ---------- guide sidebar: kept folded to its rail ----------
+  // YouTube folds it on a click of its own (now hidden) button, lays the page
+  // out again and remembers it, so this is one click on one page. An open
+  // guide is an attribute on ytd-app, which also comes back when a window is
+  // widened: that alone adds no element, so the attribute is watched.
+  let guideWatched = null;
+  let guideShutAt = 0;
+  function keepGuideShut() {
+    if (!settings.sidebarCollapsed) return;
+    const app = document.querySelector("ytd-app");
+    if (!app) return;
+    if (guideWatched !== app) {
+      guideWatched = app;
+      new MutationObserver(keepGuideShut).observe(app, { attributes: true, attributeFilter: ["guide-persistent-and-visible"] });
+    }
+    if (!app.hasAttribute("guide-persistent-and-visible")) return;
+    const button = app.querySelector("ytd-masthead #guide-button");
+    // A click that didn't take isn't repeated at once: a second one that did
+    // would open it again.
+    if (!button || Date.now() - guideShutAt < 1500) return;
+    guideShutAt = Date.now();
+    button.click();
   }
 
   // ---------- masthead: strip Create and Notifications ----------
@@ -3491,6 +3538,7 @@
     if (!settingsLoaded) return;
     scrubShorts(document.documentElement);
     scrubGuide(document.documentElement);
+    keepGuideShut();
     scrubMasthead(document.documentElement);
     retargetLogo(document.documentElement);
     scrubSideRecommendations(document.documentElement);

@@ -18,9 +18,9 @@ await opt.waitForTimeout(300);
 await opt.locator(".page-tab[data-page='settings']").click();
 await opt.waitForTimeout(150);
 
-// Every leaf except blockInEmbeds ships on (it is opt-in).
+// Every leaf except blockInEmbeds and sidebarCollapsed ships on (they are opt-in).
 const n = await opt.locator("#settings-list .switch input:checked").count();
-n === 39 ? ok("39 of 40 toggles on by default (blockInEmbeds is opt-in)") : fail(`checked toggles: ${n}`);
+n === 39 ? ok("39 of 41 toggles on by default (blockInEmbeds and sidebarCollapsed are opt-in)") : fail(`checked toggles: ${n}`);
 
 const setToggle = async (key, on) => {
   // A key may name one switch or several — the coarse toggles this suite used

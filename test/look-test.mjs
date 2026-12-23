@@ -69,7 +69,8 @@ for (const key of ["pipButton", "commentsTwoColumn", "logoToSubscriptions"]) {
   const cls = await spot(key).getAttribute("class");
   check(cls.includes("changed") && !cls.includes("gone"), `${key} changes YouTube, so it isn't drawn as gone`);
 }
-check(await spot("blockInEmbeds").evaluate((s) => s.classList.contains("kept")), "the one off-by-default switch starts kept");
+check(await spot("blockInEmbeds").evaluate((s) => s.classList.contains("kept")), "the embeds switch starts off, so kept");
+check(await spot("sidebarCollapsed").evaluate((s) => s.classList.contains("kept")), "so does the collapsed sidebar's");
 
 // ---- 3. a search makes room ----
 await p.fill("#settings-search", "chapters");

@@ -30,7 +30,7 @@ Python file in `server/`).
 - Anything **shorter or longer** than a duration you set.
 
 Plus an optional site cleanup — Shorts, the home feed, the related-videos
-column, end-screen suggestions, Mixes, sidebar clutter and more — as 40 individual
+column, end-screen suggestions, Mixes, sidebar clutter and more — as 41 individual
 switches you can turn off one by one.
 
 <p align="center">
@@ -445,8 +445,9 @@ unpaired.
 ## What gets hidden (site cleanup)
 
 Separate from blocking, the **What gets hidden** tab turns off parts of
-YouTube itself — 40 switches in 9 groups, each one a single thing removed. All
-are on by default except *Block embedded videos too*. A group's master switch
+YouTube itself — 41 switches in 9 groups, each one a single thing removed. All
+are on by default except *Block embedded videos too* and *Keep it collapsed*
+(the sidebar). A group's master switch
 flips its whole row.
 
 The page opens with a map of YouTube: click a part to hide it or bring it
@@ -464,7 +465,7 @@ searches both, and **Reset to defaults** puts every switch back.
 | **Shorts** | shelves and tiles · the full-screen player · the Shorts tab on channels |
 | **Feeds and search** | Mixes: YouTube's "Mix – …", "My Mix" and radio tiles in the home feed, search and the related column (a Mix you are playing keeps its queue) |
 | **Home page and navigation** | skip the home feed (goes to Subscriptions) · point the logo at Subscriptions (a click goes straight there, no stop at the home feed) |
-| **Left sidebar** | Home · Shorts · Explore · More from YouTube (and the collapsed sidebar's More button, which holds the same list) · Report history · the small-print footer |
+| **Left sidebar** | keep it collapsed (only the rail of icons, with no button to open the full one; off by default) · Home · Shorts · Explore · More from YouTube (and the collapsed sidebar's More button, which holds the same list) · Report history · the small-print footer |
 | **Top bar** | Create (+) · Notifications bell · voice search · search autocomplete · account avatar until hovered |
 | **AI features** | the “Ask” button beside the search box and its section under a description · the AI summary card in search results · auto-generated chapters (chapters the creator wrote stay) |
 | **Watch page** | related-videos column · end-screen suggestions · channel card in the description · comments in two columns · a picture-in-picture (pop-out) button, *added* rather than removed · Share · Save · Download · Clip · Thanks · More (…) |

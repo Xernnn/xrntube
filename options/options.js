@@ -2135,7 +2135,7 @@ function buildToggle(className, checked, onChange, key) {
 
 // What the map's switches change on YouTube rather than removes, so it never
 // draws them struck out.
-const MAP_CHANGES = new Set(["logoToSubscriptions", "pipButton", "commentsTwoColumn"]);
+const MAP_CHANGES = new Set(["sidebarCollapsed", "logoToSubscriptions", "pipButton", "commentsTwoColumn"]);
 
 // The same switches as the list, each drawn where it sits on YouTube. Built once
 // and only restyled afterwards, so a toggle keeps keyboard focus. Every leaf of
@@ -2175,6 +2175,7 @@ function buildSettingsMap() {
           "xm-body",
           div(
             "xm-col",
+            spot("sidebarCollapsed", "Collapsed", "xm-grow xm-left"),
             spot("sidebarHome", "Home", "xm-grow xm-left"),
             spot("sidebarShorts", "Shorts", "xm-grow xm-left"),
             spot("sidebarExplore", "Explore", "xm-grow xm-left"),
