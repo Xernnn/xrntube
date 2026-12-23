@@ -605,7 +605,8 @@ per call for exactly that reason. The groups and what they gate:
   the fallback if the swap missed).
 - **Left sidebar** — `sidebarHome` / `sidebarShorts` (matched by link, not
   label), `sidebarExplore`, `sidebarMoreFromYouTube`, `sidebarReportHistory`,
-  `sidebarFooter`.
+  `sidebarFooter`. `sidebarMoreFromYouTube` also hides the collapsed guide's
+  "More" entry (the last one, its link a bare `#`), by CSS only.
 - **Top bar** — `mastheadCreate`, `mastheadNotifications`, `hideVoiceSearch`,
   `hideSearchSuggestions`, `accountButtonOnHover`.
 - **AI features** — `hideAskYouTube` (the chat button beside the search box

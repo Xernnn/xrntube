@@ -384,6 +384,13 @@
       ytm-pivot-bar-item-renderer:has(> .pivot-shorts),
       ytm-guide-entry-renderer:has(a[href="/shorts/"])
         { display: none !important; }`,
+    // The collapsed guide keeps the same list (Premium, Music, Kids…) behind a
+    // "More" entry that opens on hover. It leads nowhere itself, so its link
+    // is a bare "#", in every language, and it is always the last one. Hidden
+    // and never removed: with it gone, another entry would be the last.
+    sidebarMoreFromYouTube: `
+      ytd-mini-guide-entry-renderer:last-of-type:has(> a[href="#"])
+        { display: none !important; }`,
     sidebarReportHistory: `
       ytd-guide-entry-renderer:has(> a[title="Report history" i])
         { display: none !important; }`,
