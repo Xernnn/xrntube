@@ -129,6 +129,9 @@ self.XrnTube.isMixId = (id) => typeof id === "string" && id.startsWith("RD") && 
 // network layer (DNR) and content.js redirects to it from the page, and the
 // two must not drift; it used to be declared separately in both.
 self.XrnTube.SAFE_LANDING_URL = "https://www.youtube.com/feed/subscriptions";
+// The same page on the phone's site. www sends a phone on to it, which costs
+// a second page load.
+self.XrnTube.PHONE_LANDING_URL = "https://m.youtube.com/feed/subscriptions";
 // What sent you there, for the line Subscriptions shows after a bounce
 // (content.js → "why was I sent here?"): a network redirect can carry it only
 // in the address, so background.js's rules land on SAFE_LANDING_URL plus
@@ -185,13 +188,16 @@ self.XrnTube.SETTINGS_KEY = "bt_settings";
 //       a channel page embeds shelves of other people's videos and channel
 //       cards, and the page's own header sits past where the reader stopped.
 //   2 — the channel's own `pageHeaderRenderer`, off its search tab.
-self.XrnTube.SUBS_SCRAPE_VERSION = 2;
+//   3 — the same header as YouTube draws it since December 2026, where 2 found
+//       no count at all. The numbers 2 did find are right, and stay.
+self.XrnTube.SUBS_SCRAPE_VERSION = 3;
 // Has the current scrape looked this entry up? An attempt by an older scrape
 // doesn't count (its numbers are wrong, not merely old), so that one sweep
 // that replaces them is allowed to happen; after it the entry is left alone —
 // except for resolveRetryDue() below.
 self.XrnTube.subsAttempted = function (entry) {
-  return !!(entry && entry.subsAt && (entry.subsV || 0) >= self.XrnTube.SUBS_SCRAPE_VERSION);
+  const enough = entry && entry.subs ? 2 : self.XrnTube.SUBS_SCRAPE_VERSION;
+  return !!(entry && entry.subsAt && (entry.subsV || 0) >= enough);
 };
 // An entry that knows only the identity it is keyed by: a UC… key with no
 // @handle, or an @handle with no UC id. Tiles link one format or the other,
@@ -335,7 +341,7 @@ self.XrnTube.SETTING_GROUPS = [
     desc: "The page a video plays on.",
     items: [
       { key: "removeRelated", label: "Related videos column", desc: "Removes the \u201cup next\u201d column and widens the video into the space." },
-      { key: "removeEndScreen", label: "End-screen suggestions", desc: "The grid of videos over the player at the end, plus in-player cards." },
+      { key: "removeEndScreen", label: "End-screen suggestions", desc: "The grid of videos over the player at the end, in-player cards, and the phone's swipe-up list in full screen." },
       { key: "descriptionInfocards", label: "Channel card in the description", desc: "The creator's avatar, subscriber count, Videos/About buttons and outbound social links, shown under a video's description." },
       { key: "commentsTwoColumn", label: "Comments in two columns", desc: "Lays the comment list out in two columns instead of one, so more fits on screen." },
       { key: "pipButton", label: "Picture-in-picture button", desc: "Adds YouTube's own (normally hidden) pop-out button to the player: the video floats in a small window that stays on top while you use other tabs and apps." },

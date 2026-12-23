@@ -182,6 +182,7 @@ try {
     <ytd-compact-radio-renderer id="m3"><a href="/watch?v=ccccccccccc&list=RDccccccccccc">Mix – C</a></ytd-compact-radio-renderer>
     <yt-lockup-view-model id="pl"><a href="/watch?v=ddddddddddd&list=PLkeptplaylist00000000000000000ab">Season 2</a></yt-lockup-view-model>
     <yt-lockup-view-model id="v"><a href="/watch?v=eeeeeeeeeee">A video</a></yt-lockup-view-model>
+    <ytd-video-renderer id="song"><a href="/watch?v=ggggggggggg&list=RDggggggggggg&start_radio=1&pp=ygUFbXVzaWM%3D">A song</a></ytd-video-renderer>
   </div>
   <ytd-playlist-panel-video-renderer id="row"><a href="/watch?v=fffffffffff&list=RDaaaaaaaaaaa&index=2">Song 2</a></ytd-playlist-panel-video-renderer>
   </ytd-app></body></html>`;
@@ -194,9 +195,9 @@ try {
   await p.goto("https://www.youtube.com/watch?v=aaaaaaaaaaa&list=RDaaaaaaaaaaa");
   await p.waitForTimeout(1500);
   const seen = {};
-  for (const id of ["m1", "m2", "m3", "pl", "v", "row"]) seen[id] = await shown(p, "#" + id);
-  !seen.m1 && !seen.m2 && !seen.m3 && seen.pl && seen.v && seen.row
-    ? ok("the Mixes switch hides Mix and radio tiles (lockup, grid cell, radio renderer), and keeps a playlist, a video and the playing Mix's queue")
+  for (const id of ["m1", "m2", "m3", "pl", "v", "song", "row"]) seen[id] = await shown(p, "#" + id);
+  !seen.m1 && !seen.m2 && !seen.m3 && seen.pl && seen.v && seen.song && seen.row
+    ? ok("the Mixes switch hides Mix and radio tiles (lockup, grid cell, radio renderer), and keeps a playlist, a video, a song whose link starts a Mix and the playing Mix's queue")
     : fail("Mixes switch: " + JSON.stringify(seen));
   await setSwitch(false);
   await p.reload();

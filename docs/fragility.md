@@ -133,6 +133,23 @@ it names.
   "no document load" assertions in `settings-test` and `mobile-test` are what
   notice. A late switch on desktop patches the rendered
   `ytd-topbar-logo-renderer`'s `data` instead; mobile has no such property.
+  **On the phone that only ever covered the first page:** every in-app
+  navigation's response brings a new `topbar` whose logo points Home again, so
+  the second tap loaded Home, showed it, and then reloaded twice (www, then m).
+  page-hook.js now turns the navigation at `state-navigatestart`: it rewrites
+  the announced `endpoint`, which YouTube's router goes on to follow, and the
+  one `pushState("/")` that comes right after (the announced `href` is
+  read-only). `mobile-test`'s second logo tap is what notices.
+- **The phone's full screen has recommendations of its own.** A swipe up over
+  the player slides in `player-fullscreen-controls .fullscreen-controls`,
+  holding `.ytFullscreenVideoRecommendationsHost`, filled from the same
+  `watchNextEndScreenRenderer` as the end screen; the button to it is
+  `ytm-fullscreen-related-videos-entry-point-view-model`. Hidden alone, the
+  tray would still "open" (controls gone, a title and Close over the video),
+  so `swallowTraySwipe()` keeps the swipe from the player, by the surfaces'
+  names in `TRAY_SWIPE_FROM`. All of it read from YouTube's scripts: a
+  signed-out test browser gets no playing video, so `phone-player-test` runs
+  on a made-up page and can't notice a rename.
 - **A lockup's length, date, progress and "Upcoming" are all paths into
   `lockupViewModel`, and two of them had already moved.** Measured live on a
   channel's streams tab (30 lockups of 30): the length badge is at
@@ -347,7 +364,8 @@ it names.
   their switches on. The phone's are: the related list in
   `.related-items-container` under the watch results (hidden, not removed —
   the comments teaser and the description are sibling sections), the action
-  row's `button-view-model`s in `ytm-slim-video-action-bar-renderer` (Report
+  row's `button-view-model`s in `ytm-slim-video-action-bar-renderer`, or since
+  December 2026 `yt-compactify-video-action-bar-view-model` (Report
   sits there directly, so it goes with `actionMore`), and the bottom bar's
   `ytm-pivot-bar-item-renderer`s, which have no link and say what they are
   only by class (`pivot-w2w` is Home, `pivot-shorts`, `pivot-create`). Those

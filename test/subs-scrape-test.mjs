@@ -81,6 +81,26 @@ german.subs === "1,2 Mio. Abonnenten"
   ? ok("a non-English header still yields the subscriber part, not the video count")
   : fail(`non-English header parsed as ${JSON.stringify(german.subs)}`);
 
+// The header since December 2026: both counts in one text, an icon for each word.
+const iconHeader = (part) =>
+  '"pageHeaderRenderer":{"pageTitle":"Icons","content":{"pageHeaderViewModel":{"metadata":{"contentMetadataViewModel":{' +
+  `"metadataRows":[{"metadataParts":[{"text":{"content":"@icons"},"enableTruncation":true},${part}],"maxLines":2}]}}}}}`;
+const lead = (name) => `"leadingIcon":{"height":12,"ytIcon":{"sources":[{"clientResource":{"icon":"${name}"}}]}}`;
+const merged = parseChannelHtml(iconHeader(
+  `{"text":{"content":"21.5M1.8K","attachmentRuns":[{"startIndex":5,"length":0,"element":{"icon":"YTICON_OUTLINE_VIDEO_S24"}}]},"accessibilityLabel":"21.5 million subscribers, 1.8K videos",${lead("YTICON_OUTLINE_PERSON2_S24")}}`
+));
+const noVideos = parseChannelHtml(iconHeader(`{"text":{"content":"57"},${lead("YTICON_OUTLINE_PERSON2_S24")}}`));
+const quiet = parseChannelHtml(iconHeader(`{"text":{"content":"12"},${lead("YTICON_OUTLINE_VIDEO_S24")}}`));
+merged.subs === "21.5M" && merged.handle === "@icons" && noVideos.subs === "57" && quiet.subs === "hidden"
+  ? ok("the header with icons for words: the subscribers alone, and a hidden count as hidden")
+  : fail("icon header: " + JSON.stringify([merged.subs, merged.handle, noVideos.subs, quiet.subs]));
+
+// No count found by an older scrape is asked for again, once; a number is kept.
+const { subsAttempted } = sandbox.XrnTube;
+!subsAttempted({ subsAt: 1, subsV: 2 }) && subsAttempted({ subsAt: 1, subsV: 3 }) && subsAttempted({ subs: "8K", subsAt: 1, subsV: 2 })
+  ? ok("only the channels that came back without a count are looked up again")
+  : fail("which entries are looked up again");
+
 // No header at all (a consent wall, a redirect to a non-channel page) must
 // report that, so the caller can pay for the full page instead of recording a
 // blank as if it were an answer.

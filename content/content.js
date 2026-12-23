@@ -67,7 +67,10 @@
   // Where blocked content — and now Home and Shorts entirely — get sent
   // instead. One definition, in shared/constants.js, shared with the DNR
   // rules background.js builds against the same URL.
-  const { SAFE_LANDING_URL, SNOOZE_DAYS, PLAYLIST_ID_RE, isMixId, handleText } = self.XrnTube;
+  const { SNOOZE_DAYS, PLAYLIST_ID_RE, isMixId, handleText } = self.XrnTube;
+  // Where a bounce lands: on the site this page is on, so a phone isn't sent
+  // through www first.
+  const SAFE_LANDING_URL = location.hostname === "m.youtube.com" ? self.XrnTube.PHONE_LANDING_URL : self.XrnTube.SAFE_LANDING_URL;
 
   // ---------- "why was I sent here?" ----------
   // A bounce off blocked content lands on Subscriptions, which then names what
@@ -355,8 +358,9 @@
   // The newer row is bare button-view-models, the older one ytm-*-renderer
   // wrappers; either way the label is on the <button> inside. Like and
   // Dislike sit in their own view models and never match a label here.
+  // The row itself was renamed in December 2026: both names are live.
   const phoneAction = (labels) =>
-    `ytm-slim-video-action-bar-renderer :is(button-view-model, ytm-button-renderer, ytm-slim-metadata-button-renderer):has(:is(${ariaSel("", labels)}))`;
+    `:is(ytm-slim-video-action-bar-renderer, yt-compactify-video-action-bar-view-model) :is(button-view-model, ytm-button-renderer, ytm-slim-metadata-button-renderer):has(:is(${ariaSel("", labels)}))`;
 
   // Static instant-hide rules — don't depend on the blocklist, but DO depend on
   // the feature toggles, so this is rebuilt whenever settings change. Each
@@ -611,17 +615,24 @@
       .ytp-ce-covering-overlay,
       .ytp-ce-covering-image,
       .ytp-ce-expanding-image,
-      .ytp-cards-teaser
+      .ytp-cards-teaser,
+      /* the phone's full screen: the tray of videos a swipe up brings, and the
+         "More videos" button that opens it (swallowTraySwipe() stops the swipe) */
+      player-fullscreen-controls .fullscreen-controls,
+      .ytFullscreenVideoRecommendationsHost,
+      ytm-fullscreen-related-videos-entry-point-view-model
         { display: none !important; }`,
     // A Mix tile's own link is /watch?v=<first>&list=RD…&start_radio=1. Not
     // a row of a list (the queue beside a playing Mix): those tags aren't
     // here. The scrub below catches a Mix tile this misses, by its RD… id.
+    // An ordinary song's link starts a Mix as well (since December 2026), but
+    // carries a `pp=` that a Mix's own never has: see isSongStartingAMix().
     hideMixes: `
       ytd-radio-renderer,
       ytd-compact-radio-renderer,
       ytm-radio-renderer,
       ytm-compact-radio-renderer,
-      :is(ytd-rich-item-renderer, ytm-rich-item-renderer, yt-lockup-view-model, ytd-video-renderer, ytd-compact-video-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer):has(a[href*="list=RD"][href*="start_radio=1"])
+      :is(ytd-rich-item-renderer, ytm-rich-item-renderer, yt-lockup-view-model, ytd-video-renderer, ytd-compact-video-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer):has(a[href*="list=RD"][href*="start_radio=1"]:not([href*="pp="]))
         { display: none !important; }`,
     shortsFeedTiles: `
       ytd-reel-shelf-renderer,
@@ -734,6 +745,11 @@
   // playing. A Mix tile is told apart by this alone: its links are
   // `/watch?v=<first>&list=RD…&start_radio=1`, a video link like any other.
   const LIST_ID_RE = /[?&]list=([\w-]+)/;
+  // Playing a song from search or beside a video now starts a Mix, so the
+  // tile of an ordinary video links `/watch?v=<it>&list=RD…&start_radio=1&pp=…`.
+  // Taken for Mixes, every song of a music search was hidden. A Mix's own link
+  // stops at `start_radio=1`, on www and on the phone alike.
+  const isSongStartingAMix = (el) => !!el.querySelector('a[href*="list=RD"][href*="start_radio=1"][href*="pp="]');
   const PLAYLIST_ROW_TAGS =
     "ytd-playlist-panel-video-renderer, ytm-playlist-panel-video-renderer, ytd-playlist-video-renderer, ytm-playlist-video-renderer";
   const pageListId = () => (location.search.match(LIST_ID_RE) || [])[1] || null;
@@ -1247,6 +1263,54 @@
     if (secondary) secondary.remove();
   }
 
+  // ---------- the phone's full screen: no swipe up to more videos ----------
+  // In full screen on m.youtube.com a swipe up over the player slides in a tray
+  // of recommended videos. The CSS above hides the tray, but the player would
+  // still go into its "tray open" state, with its controls gone and a title and
+  // a Close button over the video. So the swipe never reaches it. Only a drag
+  // that starts upwards on the surfaces the player reads that swipe from:
+  // a swipe down (leaves full screen), a tap, and the progress bar are its own.
+  const TRAY_SWIPE_FROM = [
+    "player-control-overlay",
+    "player-controls-middle",
+    "player-controls-bottom",
+    "player-controls-background",
+    "fullscreen-controls",
+    "top-full-screen-controls"
+  ];
+  const inFullScreen = () =>
+    !!(document.fullscreenElement || document.webkitFullscreenElement) ||
+    (!!document.body && document.body.getAttribute("faux-fullscreen") === "true");
+  function swallowTraySwipe(start) {
+    if (!settings.removeEndScreen || start.touches.length !== 1 || !inFullScreen()) return;
+    const el = start.target;
+    if (!el || !el.classList || !TRAY_SWIPE_FROM.some((c) => el.id === c || el.classList.contains(c))) return;
+    const { clientX: x0, clientY: y0 } = start.touches[0];
+    let up = null; // unknown until the finger has moved
+    const move = (e) => {
+      if (up === null) {
+        const dx = e.touches[0].clientX - x0;
+        const dy = e.touches[0].clientY - y0;
+        if (!dx && !dy) return;
+        up = e.touches.length === 1 && dy < 0 && -dy >= Math.abs(dx);
+      }
+      if (!up) return;
+      e.stopImmediatePropagation();
+      if (e.cancelable) e.preventDefault();
+    };
+    const done = () => {
+      window.removeEventListener("touchmove", move, true);
+      window.removeEventListener("touchend", done, true);
+      window.removeEventListener("touchcancel", done, true);
+    };
+    window.addEventListener("touchmove", move, { capture: true, passive: false });
+    window.addEventListener("touchend", done, true);
+    window.addEventListener("touchcancel", done, true);
+  }
+  if (location.hostname === "m.youtube.com") {
+    window.addEventListener("touchstart", swallowTraySwipe, { capture: true, passive: true });
+  }
+
   // ---------- end-screen "up next" grid + in-player suggestion cards ----------
   // Rendered directly by the player as plain divs (not custom elements), so
   // matched by class, not tag name. YouTube's current player ("ytp-delhi" /
@@ -1421,7 +1485,9 @@
           // page-hook.js), so this switch is applied there, not here.
           hideAutoChapters: !!settings.hideAutoChapters,
           // The logo's click target lives in the JSON too (see page-hook.js).
-          logoToSubscriptions: !!settings.logoToSubscriptions
+          logoToSubscriptions: !!settings.logoToSubscriptions,
+          // On the phone a tap that heads Home is turned there as well.
+          redirectHomepage: !!settings.redirectHomepage
         },
         location.origin
       );
@@ -1754,7 +1820,7 @@
     // where a click starts it. The JSON filter, which reads a Mix lockup's
     // `contentId` as an RD… playlist id, judges it the same way.
     const listId = isChannelCard ? null : tileListId(el);
-    const isMix = isMixId(listId);
+    const isMix = isMixId(listId) && !isSongStartingAMix(el);
     if (isMix) {
       videoId = null;
       videoTitle = "";

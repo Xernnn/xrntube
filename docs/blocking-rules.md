@@ -336,6 +336,10 @@ and `blockReasonFor()` takes an `item.playlistId`:
   `/watch?v=<first>&list=RD…&start_radio=1`, so the DOM used to judge it as
   that video. `isMixId()` (every Mix and radio id starts `RD`) makes it a
   playlist with no video id, as the JSON layer always had it.
+  **Not every link that starts a Mix is a Mix's:** since December 2026 an
+  ordinary song in search or beside a video links the same way, with a `pp=`
+  after it that a Mix's own link never has. Read as Mixes, a music search lost
+  nearly every result (`isSongStartingAMix()`).
 - **Pages:** `/playlist?list=<blocked>` bounces, and so does an in-app hop
   to its `VL<id>` browse id. A watch page playing the list doesn't: the
   video is judged as itself.
