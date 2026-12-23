@@ -791,6 +791,17 @@ const CHANNEL_HEAD_KEY = '"pageHeaderRenderer":{';
 const CHANNEL_HEAD_TAIL = 12000; // enough to cover metadataRows after the key
 const CHANNEL_MAX_BYTES = 3000000;
 
+// A phone is sent on to m.youtube.com, whose page carries the same data as one
+// quoted script string, `ytInitialData = '\x7b\x22…'`, every quote and brace
+// escaped. Written out plainly here, so one parser reads both. In one pass:
+// `\\x22` is a backslash and then "x22", not a quote. A string cut short by
+// the size limit is decoded as far as it goes.
+function plainPage(html) {
+  return html.replace(/(ytInitialData\s*=\s*)'((?:[^'\\]|\\.)*)/gs, (_, lead, text) =>
+    lead + text.replace(/\\(?:x([0-9a-f]{2})|(.))/gis, (_m, hex, ch) => (hex ? String.fromCharCode(parseInt(hex, 16)) : ch))
+  );
+}
+
 async function fetchChannelPage(path) {
   let html = "";
   try {
@@ -825,9 +836,9 @@ async function fetchChannelPage(path) {
     // redirecting to Google's "unusual traffic" page — a host this extension
     // may not follow — or the network being down. Either way the right move
     // is to slow down, not to record the channel or skip it.
-    return html ? { html } : { rateLimited: true };
+    return html ? { html: plainPage(html) } : { rateLimited: true };
   }
-  return { html };
+  return { html: plainPage(html) };
 }
 
 async function scrapeChannelInfo(key) {

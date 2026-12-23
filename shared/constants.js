@@ -190,7 +190,8 @@ self.XrnTube.SETTINGS_KEY = "bt_settings";
 //   2 — the channel's own `pageHeaderRenderer`, off its search tab.
 //   3 — the same header as YouTube draws it since December 2026, where 2 found
 //       no count at all. The numbers 2 did find are right, and stay.
-self.XrnTube.SUBS_SCRAPE_VERSION = 3;
+//   4 — the phone's page too, which 3 couldn't read and marked as looked up.
+self.XrnTube.SUBS_SCRAPE_VERSION = 4;
 // Has the current scrape looked this entry up? An attempt by an older scrape
 // doesn't count (its numbers are wrong, not merely old), so that one sweep
 // that replaces them is allowed to happen; after it the entry is left alone —
