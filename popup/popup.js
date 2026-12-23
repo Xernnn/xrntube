@@ -30,9 +30,48 @@ function findChannelKey(blocklist, key) {
   return null;
 }
 
-// A "Blocked" label with an Unblock button next to it. `onUnblock` undoes the
-// block and returns the controls to offer in its place.
-function blockedStatus(text, onUnblock) {
+// Sends a change and answers whether it was saved. The background answers a
+// write the browser refused with ok: false; a worker that didn't start gives
+// no answer, or an error here.
+async function saved(msg) {
+  try {
+    const res = await chrome.runtime.sendMessage(msg);
+    return !!(res && res.ok);
+  } catch {
+    return false;
+  }
+}
+
+// "Not saved" beside the buttons it is about, which can be pressed again.
+function showNotSaved(group, on) {
+  const old = group.querySelector(".not-saved");
+  if (old) old.remove();
+  if (!on) return;
+  const note = document.createElement("span");
+  note.className = "status not-saved";
+  note.setAttribute("role", "status");
+  note.textContent = "Not saved";
+  group.append(note);
+}
+
+// Sends `msg` with the group's buttons off, then puts what `next` makes in the
+// group's place; when it wasn't saved, the group stays and says so.
+async function change(group, msg, next) {
+  const buttons = group.querySelectorAll("button");
+  buttons.forEach((b) => (b.disabled = true));
+  showNotSaved(group, false);
+  if (await saved(msg)) {
+    group.replaceWith(next());
+    refreshCounts();
+    return;
+  }
+  buttons.forEach((b) => (b.disabled = false));
+  showNotSaved(group, true);
+}
+
+// A "Blocked" label with an Unblock button next to it, which sends
+// `unblockMsg` and puts what `controls` makes in its place.
+function blockedStatus(text, unblockMsg, controls) {
   const wrap = document.createElement("div");
   wrap.className = "btn-group row-inline";
   const status = document.createElement("span");
@@ -41,12 +80,7 @@ function blockedStatus(text, onUnblock) {
   const undo = document.createElement("button");
   undo.className = "unblock-btn";
   undo.textContent = "Unblock";
-  undo.addEventListener("click", async () => {
-    undo.disabled = true;
-    const next = await onUnblock();
-    wrap.replaceWith(next);
-    refreshCounts();
-  });
+  undo.addEventListener("click", () => change(wrap, unblockMsg, controls));
   wrap.append(status, undo);
   return wrap;
 }
@@ -62,40 +96,31 @@ async function refreshCounts() {
   if (n && n.ok) showCounts(n.channels, n.videos);
 }
 
+const videoBlocked = (target) =>
+  blockedStatus("Video blocked", { type: MSG.UNBLOCK_VIDEO, id: target.videoId }, () => videoControls(target));
+
 function videoControls(target) {
+  const wrap = document.createElement("div");
+  wrap.className = "btn-group row-inline";
   const btn = document.createElement("button");
   btn.className = "block-btn";
   btn.id = "block-video-btn";
   btn.textContent = "Block video";
-  btn.addEventListener("click", async () => {
-    btn.disabled = true;
-    await chrome.runtime.sendMessage({ type: MSG.BLOCK_VIDEO, id: target.videoId, title: target.videoTitle });
-    btn.replaceWith(
-      blockedStatus("Video blocked", async () => {
-        await chrome.runtime.sendMessage({ type: MSG.UNBLOCK_VIDEO, id: target.videoId });
-        return videoControls(target);
-      })
-    );
-    refreshCounts();
-  });
-  return btn;
+  btn.addEventListener("click", () =>
+    change(wrap, { type: MSG.BLOCK_VIDEO, id: target.videoId, title: target.videoTitle }, () => videoBlocked(target))
+  );
+  wrap.append(btn);
+  return wrap;
 }
 
 function channelControls(channel) {
   const btnGroup = document.createElement("div");
   btnGroup.className = "btn-group";
 
-  const block = (mode, label) => async () => {
-    btnGroup.querySelectorAll("button").forEach((b) => (b.disabled = true));
-    await chrome.runtime.sendMessage({ type: MSG.BLOCK_CHANNEL, id: channel.key, name: channel.name, mode });
-    btnGroup.replaceWith(
-      blockedStatus(label, async () => {
-        await chrome.runtime.sendMessage({ type: MSG.UNBLOCK_CHANNEL, id: channel.key });
-        return channelControls(channel);
-      })
+  const block = (mode, label) => () =>
+    change(btnGroup, { type: MSG.BLOCK_CHANNEL, id: channel.key, name: channel.name, mode }, () =>
+      blockedStatus(label, { type: MSG.UNBLOCK_CHANNEL, id: channel.key }, () => channelControls(channel))
     );
-    refreshCounts();
-  };
 
   const fullBtn = document.createElement("button");
   fullBtn.className = "block-btn";
@@ -174,10 +199,7 @@ async function init() {
     const placeholder = document.getElementById("block-video-btn");
     placeholder.replaceWith(
       blocklist.videos?.[target.videoId]
-        ? blockedStatus("Video blocked", async () => {
-            await chrome.runtime.sendMessage({ type: MSG.UNBLOCK_VIDEO, id: target.videoId });
-            return videoControls(target);
-          })
+        ? videoBlocked(target)
         : videoControls(target)
     );
   }
@@ -205,10 +227,8 @@ async function init() {
       row.appendChild(
         blockedStatus(
           existing.mode === CHANNEL_MODE.EXCEPT_WHITELIST ? "Videos blocked (whitelist)" : "Blocked",
-          async () => {
-            await chrome.runtime.sendMessage({ type: MSG.UNBLOCK_CHANNEL, id: storedKey });
-            return channelControls(channel);
-          }
+          { type: MSG.UNBLOCK_CHANNEL, id: storedKey },
+          () => channelControls(channel)
         )
       );
     } else {

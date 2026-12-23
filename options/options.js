@@ -21,6 +21,15 @@ const {
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
+// The same for a change: no answer, or an error instead of one (the worker
+// didn't start), is answered as the background answers a write that failed.
+async function save(msg) {
+  try {
+    return (await send(msg)) || { ok: false, error: "no answer" };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+}
 const plural = (n, one, many) => `${Number(n).toLocaleString()} ${n === 1 ? one : many || one + "s"}`;
 
 // Tiny DOM builder. Props that exist on the element are set as properties
@@ -495,7 +504,7 @@ function undoAction(undoTs) {
   return {
     label: "Undo",
     run: async () => {
-      const res = await send({ type: MSG.RESTORE_UNBLOCK, ts: undoTs });
+      const res = await save({ type: MSG.RESTORE_UNBLOCK, ts: undoTs });
       await refresh();
       if (res && res.ok === false) toast("Not all of it came back: " + (res.error || "unknown error"), { error: true, ms: 9000 });
       else toast("Restored.");
@@ -519,7 +528,7 @@ function buildHideBtn(kind, id, entry) {
     type: "button",
     text: isHidden ? "Show in list" : "Hide from list",
     onclick: async () => {
-      await send({ type: MSG.SET_ENTRY_HIDDEN, kind, id, hidden: !isHidden });
+      if (refused(await save({ type: MSG.SET_ENTRY_HIDDEN, kind, id, hidden: !isHidden }))) return;
       toast(isHidden ? "Shown in the list" : "Hidden from the list");
       refresh();
     }
@@ -610,7 +619,11 @@ function buildChannelRow(id, entry) {
   moreBtn.setAttribute("aria-expanded", "false");
   const delBtn = deleteButton(async () => {
     li.classList.add("leaving");
-    const res = await send({ type: MSG.UNBLOCK_CHANNEL, id });
+    const res = await save({ type: MSG.UNBLOCK_CHANNEL, id });
+    if (refused(res)) {
+      li.classList.remove("leaving");
+      return;
+    }
     toast(`Deleted “${label}”.`, { action: undoAction(res && res.undoTs) });
     refresh();
   });
@@ -628,7 +641,8 @@ function buildChannelRow(id, entry) {
         type: "button",
         text: isSoft ? "Switch to full block" : "Switch to video-only",
         onclick: async () => {
-          await send({ type: MSG.SET_CHANNEL_MODE, id, mode: isSoft ? CHANNEL_MODE.FULL : CHANNEL_MODE.EXCEPT_WHITELIST });
+          const mode = isSoft ? CHANNEL_MODE.FULL : CHANNEL_MODE.EXCEPT_WHITELIST;
+          if (refused(await save({ type: MSG.SET_CHANNEL_MODE, id, mode }))) return;
           toast(isSoft ? `“${label}” is fully blocked.` : `“${label}” is video-only now.`);
           refresh();
         }
@@ -713,7 +727,11 @@ function buildVideoRow(id, entry) {
       buildHideBtn("video", id, entry),
       deleteButton(async () => {
         li.classList.add("leaving");
-        const res = await send({ type: list ? MSG.UNBLOCK_PLAYLIST : MSG.UNBLOCK_VIDEO, id });
+        const res = await save({ type: list ? MSG.UNBLOCK_PLAYLIST : MSG.UNBLOCK_VIDEO, id });
+        if (refused(res)) {
+          li.classList.remove("leaving");
+          return;
+        }
         toast(`Deleted “${label}”.`, { action: undoAction(res && res.undoTs) });
         refresh();
       })
@@ -766,9 +784,9 @@ function buildAgeRule(channelId, entry) {
   // Saves as you go. It used to need a separate Save click after ticking the
   // box, and a rule ticked but never saved looked set while doing nothing.
   const commit = async (d) => {
-    await send({ type: MSG.SET_CHANNEL_AGE_RULE, id: channelId, days: d });
-    toast(d ? `Older than ${plural(d, "day")} blocked` : "Age rule off");
-    refresh();
+    const res = await save({ type: MSG.SET_CHANNEL_AGE_RULE, id: channelId, days: d });
+    if (!refused(res)) toast(d ? `Older than ${plural(d, "day")} blocked` : "Age rule off");
+    refresh(); // the box as it's stored, whichever it was
   };
   const current = () => Math.max(1, Math.floor(Number(days.value) || 0));
   cb.addEventListener("change", () => {
@@ -832,7 +850,7 @@ function buildWhitelistSection(channelId, channelEntry) {
               type: "button",
               text: "Remove",
               onclick: async () => {
-                await send({ type: MSG.UNWHITELIST_CHANNEL_VIDEO, id: channelId, videoId });
+                if (refused(await save({ type: MSG.UNWHITELIST_CHANNEL_VIDEO, id: channelId, videoId }))) return;
                 refresh();
               }
             })
@@ -849,7 +867,7 @@ function buildWhitelistSection(channelId, channelEntry) {
       toast("No video ID found", { error: true });
       return;
     }
-    await send({ type: MSG.WHITELIST_CHANNEL_VIDEO, id: channelId, videoId, title: "" });
+    if (refused(await save({ type: MSG.WHITELIST_CHANNEL_VIDEO, id: channelId, videoId, title: "" }))) return;
     input.value = "";
     toast("Allowed");
     refresh();
@@ -1048,7 +1066,7 @@ function renderAllowlist() {
           onclick: async (e) => {
             const btn = e.currentTarget;
             btn.disabled = true;
-            if (refused(await send({ type: MSG.DISALLOW_CHANNEL, id: key }))) {
+            if (refused(await save({ type: MSG.DISALLOW_CHANNEL, id: key }))) {
               btn.disabled = false;
               return;
             }
@@ -1056,7 +1074,7 @@ function renderAllowlist() {
               action: {
                 label: "Undo",
                 run: async () => {
-                  const res = await send({ type: MSG.ALLOW_CHANNEL, id: key });
+                  const res = await save({ type: MSG.ALLOW_CHANNEL, id: key });
                   refused(res);
                   refresh();
                 }
@@ -1081,7 +1099,7 @@ function initAllowlist() {
       toast("No channel found", { error: true });
       return;
     }
-    const res = await send({ type: MSG.ALLOW_CHANNEL, ids: keys });
+    const res = await save({ type: MSG.ALLOW_CHANNEL, ids: keys });
     if (res && res.ok === false) {
       toast("Not added: " + (res.error || ""), { error: true, ms: 9000 });
       return;
@@ -1100,7 +1118,7 @@ function initAllowlist() {
     if (!(await confirmDelete(`Clear the never-block list (${plural(n, "channel")})?`, [], { confirmLabel: "Clear list" }))) {
       return;
     }
-    const res = await send({ type: MSG.DELETE_DATA, allowlist: true });
+    const res = await save({ type: MSG.DELETE_DATA, allowlist: true });
     if (refused(res)) return;
     toast("Never-block list cleared", { action: undoAction(res && res.undoTs) });
     refresh();
@@ -1214,7 +1232,7 @@ async function deleteAll(kind) {
     []
   );
   if (!ok) return;
-  const res = await send({ type: MSG.DELETE_DATA, [kind]: "all" });
+  const res = await save({ type: MSG.DELETE_DATA, [kind]: "all" });
   await refresh();
   if (refused(res)) return;
   const r = (res && res.removed) || {};
@@ -1281,25 +1299,26 @@ $("bulk-hide").addEventListener("click", () => {
   const ch = selectedIds("c");
   const vid = selectedIds("v");
   bulkRun(`Hidden from the list: ${ch.length + vid.length}`, async () => {
-    if (ch.length) await send({ type: MSG.SET_ENTRY_HIDDEN, kind: "channel", ids: ch, hidden: true });
-    if (vid.length) await send({ type: MSG.SET_ENTRY_HIDDEN, kind: "video", ids: vid, hidden: true });
+    const res = ch.length ? await save({ type: MSG.SET_ENTRY_HIDDEN, kind: "channel", ids: ch, hidden: true }) : null;
+    if ((res && !res.ok) || !vid.length) return res;
+    return save({ type: MSG.SET_ENTRY_HIDDEN, kind: "video", ids: vid, hidden: true });
   });
 });
 $("bulk-videoonly").addEventListener("click", () => {
   const ch = selectedIds("c");
   bulkRun(`Switched ${plural(ch.length, "channel")} to video-only.`, () =>
-    send({ type: MSG.SET_CHANNEL_MODE, ids: ch, mode: CHANNEL_MODE.EXCEPT_WHITELIST })
+    save({ type: MSG.SET_CHANNEL_MODE, ids: ch, mode: CHANNEL_MODE.EXCEPT_WHITELIST })
   );
 });
 $("bulk-full").addEventListener("click", () => {
   const ch = selectedIds("c");
   bulkRun(`${plural(ch.length, "channel")} fully blocked.`, () =>
-    send({ type: MSG.SET_CHANNEL_MODE, ids: ch, mode: CHANNEL_MODE.FULL })
+    save({ type: MSG.SET_CHANNEL_MODE, ids: ch, mode: CHANNEL_MODE.FULL })
   );
 });
 $("bulk-allow").addEventListener("click", () => {
   const ch = selectedIds("c");
-  bulkRun(`Added ${plural(ch.length, "channel")} to never-block.`, () => send({ type: MSG.ALLOW_CHANNEL, ids: ch }), {
+  bulkRun(`Added ${plural(ch.length, "channel")} to never-block.`, () => save({ type: MSG.ALLOW_CHANNEL, ids: ch }), {
     title: `Never block ${plural(ch.length, "channel")}?`,
     confirmLabel: "Never block"
   });
@@ -1310,7 +1329,7 @@ $("bulk-unblock").addEventListener("click", () => {
   const parts = [];
   if (ch.length) parts.push(plural(ch.length, "channel"));
   if (vid.length) parts.push(plural(vid.length, "video"));
-  bulkRun(`Deleted ${parts.join(" and ")}.`, () => send({ type: MSG.DELETE_DATA, channels: ch, videos: vid }), {
+  bulkRun(`Deleted ${parts.join(" and ")}.`, () => save({ type: MSG.DELETE_DATA, channels: ch, videos: vid }), {
     title: `Delete ${parts.join(" and ")}?`,
     confirmLabel: "Delete",
     danger: true
@@ -1410,7 +1429,7 @@ $("quick-add").addEventListener("submit", async (e) => {
   const videos = {};
   for (const v of t.videos) videos[v] = { title: "" };
   $("quick-add-btn").disabled = true;
-  const res = await send({ type: MSG.IMPORT_BLOCKLIST, channels, videos });
+  const res = await save({ type: MSG.IMPORT_BLOCKLIST, channels, videos });
   $("quick-add-btn").disabled = false;
   if (!res || !res.ok) {
     toast("Not blocked: " + ((res && res.error) || "unknown error"), { error: true, ms: 9000 });
@@ -1863,7 +1882,7 @@ async function previewAndImport(plan) {
     ...(want("commentLimit") ? { commentLimit: plan.commentLimit } : {}),
     ...(want("subs") ? plan.subs : {})
   };
-  const res = await send({
+  const res = await save({
     type: MSG.IMPORT_BLOCKLIST,
     channels: want("channels") ? plan.channels : {},
     videos: want("videos") ? plan.videos : {},
@@ -2026,7 +2045,7 @@ async function deleteLookupFailures() {
   }
   const ids = groups.filter(([key]) => boxes[key].checked).flatMap(([key]) => f[key]);
   if (!ids.length) return;
-  const res = await send({ type: MSG.DELETE_DATA, channels: ids });
+  const res = await save({ type: MSG.DELETE_DATA, channels: ids });
   await refresh();
   if (refused(res)) return;
   toast(`Deleted ${plural(ids.length, "channel")}.`, { action: undoAction(res && res.undoTs) });
@@ -2046,7 +2065,7 @@ $("danger-all").addEventListener("click", async () => {
     { confirmLabel: "Delete everything", requireText: "delete" }
   );
   if (!ok) return;
-  const res = await send({ type: MSG.DELETE_DATA, channels: "all", videos: "all", keywords: true, allowlist: true });
+  const res = await save({ type: MSG.DELETE_DATA, channels: "all", videos: "all", keywords: true, allowlist: true });
   await refresh();
   if (refused(res)) return;
   toast("Everything deleted.", { action: undoAction(res && res.undoTs) });
@@ -2817,7 +2836,7 @@ function initKeywords() {
     if (!(await confirmDelete(`Remove all ${plural(n, "title keyword")}?`, [], { confirmLabel: "Remove all" }))) {
       return;
     }
-    const res = await send({ type: MSG.DELETE_DATA, keywords: true });
+    const res = await save({ type: MSG.DELETE_DATA, keywords: true });
     if (refused(res)) return;
     toast(`Removed ${plural(n, "keyword")}.`, { action: undoAction(res && res.undoTs) });
   });
@@ -2876,7 +2895,7 @@ async function renderRecentUnblocks() {
           text: "Restore",
           onclick: async (e) => {
             e.currentTarget.disabled = true;
-            const res = await send(rec.ts != null ? { type: MSG.RESTORE_UNBLOCK, ts: rec.ts } : { type: MSG.RESTORE_UNBLOCK, index: i });
+            const res = await save(rec.ts != null ? { type: MSG.RESTORE_UNBLOCK, ts: rec.ts } : { type: MSG.RESTORE_UNBLOCK, index: i });
             await refresh();
             if (refused(res)) return;
             toast(`Restored ${d.name.replace(/ \(.*\)$/, "")}.`);
