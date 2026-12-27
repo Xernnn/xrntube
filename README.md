@@ -407,7 +407,7 @@ The **Backup & data** tab:
   **Recently removed**; each dialog offers a backup first.
 
 <p align="center">
-  <img src="docs/screenshots/import.png" width="760" alt="The import preview over the Backup and data tab: channels 12, 12 new, 12 carry a sub count; videos 3; title keywords 4; the length rule; the comment limit; the Subscriptions page rules; the never-block list; each with a checkbox, then Cancel and Import">
+  <img src="docs/screenshots/import.png" width="760" alt="The import preview over the Backup and data tab: channels 12, 12 new, 11 carry a sub count; videos 3; title keywords 4; the length rule; the comment limit; the Subscriptions page rules; the never-block list; each with a checkbox, then Cancel and Import">
 </p>
 <p align="center"><sub>Restoring a backup: every part of the file, what's new in it, and a checkbox each.</sub></p>
 
@@ -456,9 +456,9 @@ of switches is under the map and stays in step with it; **Find a setting…**
 searches both, and **Reset to defaults** puts every switch back.
 
 <p align="center">
-  <img src="docs/screenshots/what-gets-hidden.png" width="760" alt="The What gets hidden tab: a map of YouTube's home, watch and channel pages, each part a hatched red Gone box, a solid Changed box such as Logo to Subs, PIP and Comments in two columns, or a plain Kept box for Embeds on other sites">
+  <img src="docs/screenshots/what-gets-hidden.png" width="760" alt="The What gets hidden tab: a map of YouTube's home, watch and channel pages, each part a hatched red Gone box, a solid Changed box such as Logo to Subs, PIP and Comments in two columns, or a plain Kept box for Collapsed (the sidebar) and Embeds on other sites">
 </p>
-<p align="center"><sub>What gets hidden, with the defaults: everything gone but embeds on other sites.</sub></p>
+<p align="center"><sub>What gets hidden, with the defaults: everything gone but embeds on other sites, and the sidebar not kept collapsed.</sub></p>
 
 | group | switches |
 |---|---|
@@ -476,7 +476,8 @@ Removing the related-videos column also widens the player to use the freed
 space, but only as far as keeping the player *and* the title on screen without
 scrolling. On the phone the same switches cover its own layout: the related
 list under the video, Share / Save / Report in the row under it (the phone has
-Report there instead of behind a "…"), and Home and Shorts in the bottom bar.
+Report there instead of behind a "…"), Home and Shorts in the bottom bar, and
+the recommended videos a swipe up brings over a full-screen video.
 
 Blocking channels and videos is not a switch — it's the point of the
 extension. Some changes need a page refresh.
@@ -504,7 +505,7 @@ it:
    own box: the device then keeps that and no password.
 
 <p align="center">
-  <img src="docs/screenshots/sync.png" width="760" alt="The Sync tab connected to a test server on localhost: the address, user name and saved password with Reconnect, a status line with the host, user, 12 channels, 3 videos, pushed just now, pulled just now, the Sync now, Restore an earlier copy and Disconnect this device buttons, and an Updates card reading Version 2.1.12, loaded unpacked, with Check now">
+  <img src="docs/screenshots/sync.png" width="760" alt="The Sync tab connected to a test server on localhost: the address, user name, saved password and Device login boxes with Reconnect, a status line with the host, user, 12 channels, 3 videos, pushed just now, pulled just now, the Sync now, Restore an earlier copy and Disconnect this device buttons, and an Updates card reading Version 2.4.0, loaded unpacked, with Check now">
 </p>
 <p align="center"><sub>Sync, connected to a throwaway copy of the server on this machine, and the Updates card.</sub></p>
 
