@@ -9,6 +9,10 @@ self.XrnTube.MSG = {
   UNBLOCK_VIDEO: "UNBLOCK_VIDEO",
   GET_BLOCKLIST: "GET_BLOCKLIST",
   BLOCKLIST_UPDATED: "BLOCKLIST_UPDATED",
+  // Background -> content script: { keywords, allowlist }, after either list
+  // changed. A tab can't read chrome.storage.local itself (background.js →
+  // "local storage is closed to the pages").
+  LISTS_UPDATED: "LISTS_UPDATED",
   IMPORT_BLOCKLIST: "IMPORT_BLOCKLIST",
   GET_PAGE_TARGET: "GET_PAGE_TARGET",
   // A blocked channel can be in one of two modes (XrnTube.CHANNEL_MODE

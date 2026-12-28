@@ -53,6 +53,14 @@ and leaves the synced copy for a browser on the same account still on an
 older version (removing it would read there as every keyword deleted). Also rebuilds
 `declarativeNetRequest` dynamic rules whenever the blocklist changes, and
 broadcasts `BLOCKLIST_UPDATED` to every open YouTube tab after each write.
+**`chrome.storage.local` is closed to content scripts**
+(`setAccessLevel("TRUSTED_CONTEXTS")` as the worker starts): the sync login
+is in it, and content scripts live in YouTube's renderer. A tab gets the list,
+the never-block list and the keywords from `GET_BLOCKLIST`, `BLOCKLIST_UPDATED`
+and `LISTS_UPDATED` (either of the two short lists changed), with only the
+fields it uses (`forTab()`), and listens to `chrome.storage.sync.onChanged`
+alone: `chrome.storage.onChanged` hands it every local write too, the whole
+list twice over. Firefox may not have `setAccessLevel`.
 `rebuildDnrRules()` assigns rule IDs from fixed bases —
 `DNR_RULE_ID_BASE_VIDEO = 100000`, `DNR_RULE_ID_BASE_EMBED = 300000` (the
 `sub_frame` block rules, see [fragility.md](fragility.md) → embeds) and
@@ -585,10 +593,10 @@ goes through it, rebuilds the static instant-hide stylesheet
 (`buildStaticCSS()` joins the `STATIC_CSS_PARTS` whose **leaf** key is on,
 so the CSS layer is per-element too) plus the blocklist half, and — on a
 *live* change — re-runs `runExtras()`. The startup `runExtras()` is deferred
-until the settings (`chrome.storage.sync`) and the keywords
-(`chrome.storage.local`) are both read (`settingsLoaded`), because a
-`remove*` a user has turned off must not fire its irreversible `.remove()`
-once before their settings arrive. `chrome.storage.onChanged` keeps it live.
+until the settings (`chrome.storage.sync`) are read (`settingsLoaded`),
+because a `remove*` a user has turned off must not fire its irreversible
+`.remove()` once before their settings arrive.
+`chrome.storage.sync.onChanged` keeps it live.
 Blocklist enforcement itself has no toggle — it's the point of the extension.
 
 A scrub that covers several leaves bails early only when *nothing* in its

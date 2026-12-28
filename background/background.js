@@ -59,6 +59,20 @@ const entryStamp = (e) => (e ? e.updated_at || e.ts || 0 : 0);
 // the sync merge included — sees an entry gone without the tombstone that
 // records its removal, or the other way round.
 const BLOCKLIST_KEY = STORAGE.BLOCKLIST_KEY;
+
+// Local storage is closed to the pages: it holds the sync login beside the
+// lists, and a content script lives in YouTube's renderer, so one that
+// YouTube's page took over could read the login there or write the list past
+// every check on messages. The browser also sent every tab the whole list,
+// old and new, on each write to it. A tab is told what it needs instead
+// (GET_BLOCKLIST, BLOCKLIST_UPDATED, LISTS_UPDATED). Firefox may lack the
+// setting; there the tabs just don't ask.
+(async () => {
+  try {
+    await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+  } catch {}
+})();
+
 let migrated = null;
 // Every earlier layout moved into this one, once per worker start, before
 // anything reads the list, the keywords or the never-block list.
@@ -1294,20 +1308,43 @@ async function applyChannelInfo(map) {
 }
 
 // ---------- broadcast fresh blocklist to every open YouTube tab ----------
+// Sends every open YouTube tab what `make()` answers, made only if there is one.
+async function tellTabs(make) {
+  const tabs = await chrome.tabs.query({ url: ["*://www.youtube.com/*", "*://m.youtube.com/*"] });
+  if (!tabs.length) return;
+  const payload = await make();
+  for (const tab of tabs) chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
+}
+
+// The list as a tab needs it: what an entry matches by and is called, and only
+// where it says something. The rest of an entry (its sub count, lookup and
+// sync times, the options page's flags) is half its size, and every tab was
+// sent it on every load and every change.
+const TAB_FIELDS = ["name", "title", "ts", "until", "handle", "ucid", "blockOlderThanDays"];
+function forTab({ channels, videos }) {
+  const slim = (entries) =>
+    Object.fromEntries(
+      Object.entries(entries).map(([id, e]) => {
+        const t = {};
+        if (!e) return [id, t];
+        for (const f of TAB_FIELDS) if (e[f]) t[f] = e[f];
+        if (e.mode === CHANNEL_MODE.EXCEPT_WHITELIST) t.mode = e.mode;
+        if (e.whitelist && Object.keys(e.whitelist).length) t.whitelist = e.whitelist;
+        return [id, t];
+      })
+    );
+  return { channels: slim(channels), videos: slim(videos) };
+}
+
 // `fromSync` is set when the write came from the sync merge itself — skip
 // re-notifying server-sync.js in that case, or every pull would schedule another
 // push (harmless, since the next cycle finds nothing to do, but wasteful).
 async function broadcastUpdate(state, { fromSync = false } = {}) {
-  const payload = {
+  await tellTabs(async () => ({
     type: MSG.BLOCKLIST_UPDATED,
-    channels: state.channels,
-    videos: state.videos,
+    ...forTab(state),
     allowlist: (await getAllowlist()).list
-  };
-  const tabs = await chrome.tabs.query({ url: ["*://www.youtube.com/*", "*://m.youtube.com/*"] });
-  for (const tab of tabs) {
-    chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
-  }
+  }));
   await rebuildDnrRules();
   await scheduleSnoozeEnd(state).catch(() => {});
   if (!fromSync && self.XrnTube.serverSync) self.XrnTube.serverSync.onLocalChange();
@@ -1535,8 +1572,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       switch (msg.type) {
         case MSG.GET_BLOCKLIST: {
-          const state = await loadAll();
-          sendResponse({ channels: state.channels, videos: state.videos, allowlist: (await getAllowlist()).list });
+          await ensureMigrated();
+          // One read, and the answer goes out right after it: a change later
+          // than this reaches the tab after it too.
+          const r = await chrome.storage.local.get([BLOCKLIST_KEY, ALLOWLIST_KEY, KEYWORDS_KEY]);
+          const bl = { channels: {}, videos: {}, ...r[BLOCKLIST_KEY] };
+          sendResponse({
+            ...(fromExtensionPage(sender) ? { channels: bl.channels, videos: bl.videos } : forTab(bl)),
+            allowlist: (r[ALLOWLIST_KEY] && r[ALLOWLIST_KEY].list) || {},
+            keywords: r[KEYWORDS_KEY] || null
+          });
           break;
         }
         case MSG.ALLOW_CHANNEL:
@@ -2244,12 +2289,18 @@ loadSweep().then((s) => {
 // Settings (chrome.storage.sync), keywords and the never-block list
 // (chrome.storage.local) are written straight to storage by whichever page
 // edits them, never through broadcastUpdate(), so this is where the server
-// sync hears about them. A change the sync cycle itself wrote lands here too;
-// the cycle it schedules finds nothing to push.
+// sync hears about them, and where the open tabs do of the two lists. A change
+// the sync cycle itself wrote lands here too; the cycle it schedules finds
+// nothing to push.
 chrome.storage.onChanged.addListener(async (changes, area) => {
   const settings = area === "sync" && changes[SETTINGS_KEY];
-  if (settings || (area === "local" && (changes[KEYWORDS_KEY] || changes[ALLOWLIST_KEY]))) {
-    self.XrnTube.serverSync.onLocalChange();
+  const lists = area === "local" && (changes[KEYWORDS_KEY] || changes[ALLOWLIST_KEY]);
+  if (settings || lists) self.XrnTube.serverSync.onLocalChange();
+  if (lists) {
+    await tellTabs(async () => {
+      const r = await chrome.storage.local.get([KEYWORDS_KEY, ALLOWLIST_KEY]);
+      return { type: MSG.LISTS_UPDATED, keywords: r[KEYWORDS_KEY] || null, allowlist: (r[ALLOWLIST_KEY] && r[ALLOWLIST_KEY].list) || {} };
+    });
   }
   if (settings) {
     await rebuildDnrRules();

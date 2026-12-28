@@ -1,5 +1,5 @@
 (() => {
-  const { MSG, CHANNEL_MODE, DEFAULT_SETTINGS, SETTINGS_KEY, KEYWORDS_KEY, ALLOWLIST_KEY, resolveSettings } = self.XrnTube;
+  const { MSG, CHANNEL_MODE, DEFAULT_SETTINGS, SETTINGS_KEY, resolveSettings } = self.XrnTube;
   // The verdict itself lives in shared/block-logic.js, because the MAIN-world
   // page hook has to reach the same one. Nothing below may re-implement any of
   // these — see that file's header.
@@ -125,8 +125,8 @@
   // as before; the real values arrive async from chrome.storage.sync just after
   // document_start (see the loader near the bottom).
   let settings = { ...DEFAULT_SETTINGS };
-  // Whether the switches and keywords have been read. Until then `settings` is
-  // the defaults, and nothing may be removed on them: remove() can't be undone.
+  // Whether the switches have been read. Until then `settings` is the
+  // defaults, and nothing may be removed on them: remove() can't be undone.
   let settingsLoaded = false;
   // Every removable thing has its own switch (see SETTING_GROUPS). These are
   // the groups a scrub covers: the scrub bails early only when *nothing* in
@@ -2454,7 +2454,7 @@
       if (shelf) scheduleShelfPrune(shelf);
       return;
     }
-    // Not before the switches and keywords are read either: the sweep that
+    // Not before the switches are read either: the sweep that
     // follows them (see the loader) skips a tile already marked.
     if (blocklistLoaded && settingsLoaded) {
       // Don't lock in "checked" while a filter is active and the thing it
@@ -3572,7 +3572,7 @@
     postHookConfig();
     if (settingsLoaded) runExtras(); // a live toggle change — re-apply now
   }
-  // ---------- title-keyword filters (chrome.storage.local: bt_keywords) ----------
+  // ---------- title-keyword filters (bt_keywords, from the background) ----------
   // A video whose title matches any pattern is scrubbed. JS-scrub only — CSS
   // can't match text — so there's a one-frame window vs. the :has() layer.
   let keywordRec = null; // as stored, for naming the keyword that sent you
@@ -3619,49 +3619,31 @@
   }
   const matchesFilter = (info) => !!filterWhy(info);
 
-  // The switches are in synced storage, the keywords in local storage; the
-  // scrubs start once both are read. A failed read still has to start them,
-  // on the defaults.
-  {
-    const got = {};
-    let pending = 2;
-    const read = (area, key) =>
-      chrome.storage[area].get({ [key]: null }, (res) => {
-        got[key] = chrome.runtime.lastError || !res ? null : res[key];
-        if (--pending) return;
-        applyKeywords(got[KEYWORDS_KEY]);
-        applySettings(got[SETTINGS_KEY]);
-        settingsLoaded = true;
-        // Tiles that came before the switches and keywords were judged without them.
-        sweep(document.documentElement);
-        runExtras();
-        showSentLine();
-      });
-    read("sync", SETTINGS_KEY);
-    read("local", KEYWORDS_KEY);
-  }
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "sync" && changes[SETTINGS_KEY]) applySettings(changes[SETTINGS_KEY].newValue);
-    if (area !== "local") return;
-    if (changes[KEYWORDS_KEY]) {
-      applyKeywords(changes[KEYWORDS_KEY].newValue);
-      // re-scan already-checked tiles against the new patterns
-      queryTiles(document).forEach((el) => delete el.dataset.btChecked);
-      sweep(document.documentElement);
-    }
-    if (changes[ALLOWLIST_KEY]) {
-      const v = changes[ALLOWLIST_KEY].newValue;
-      // Rebuild the whole index. Patching just the allow-list half used to be
-      // the shortcut here, and a second copy of this state is exactly what
-      // shared/block-logic.js exists to prevent.
-      applyBlocklist(lastAppliedChannels, lastAppliedVideos, (v && v.list) || {});
-      queryTiles(document).forEach((el) => delete el.dataset.btChecked);
-      document.querySelectorAll(POST_SELECTOR).forEach((el) => delete el.dataset.btPost);
-      document.querySelectorAll("[data-bt-comment]").forEach((el) => delete el.dataset.btComment);
-      sweep(document.documentElement);
-      scrubComments(document.documentElement);
-    }
+  // The switches are in synced storage, which a tab reads itself; the scrubs
+  // start once they are here. A failed read still has to start them, on the
+  // defaults. The keywords come with the blocklist (loadBlocklist()).
+  chrome.storage.sync.get({ [SETTINGS_KEY]: null }, (res) => {
+    applySettings(chrome.runtime.lastError || !res ? null : res[SETTINGS_KEY]);
+    settingsLoaded = true;
+    // Tiles that came before the switches were judged without them.
+    sweep(document.documentElement);
+    runExtras();
+    showSentLine();
   });
+  // Synced storage's own event, not chrome.storage.onChanged: with that one
+  // the browser hands this tab the whole blocklist, twice over, on every write.
+  chrome.storage.sync.onChanged.addListener((changes) => {
+    if (changes[SETTINGS_KEY]) applySettings(changes[SETTINGS_KEY].newValue);
+  });
+
+  // Every tile, post and comment judged again, against rules that changed.
+  function rejudge() {
+    queryTiles(document).forEach((el) => delete el.dataset.btChecked);
+    document.querySelectorAll(POST_SELECTOR).forEach((el) => delete el.dataset.btPost);
+    document.querySelectorAll("[data-bt-comment]").forEach((el) => delete el.dataset.btComment);
+    sweep(document.documentElement);
+    scrubComments(document.documentElement);
+  }
 
   // ---------- load blocklist from background, stay live-updated ----------
   // Channels the user has put on the allow-list are a hard "never hide
@@ -3708,6 +3690,7 @@
         if (attempt < 6) setTimeout(() => loadBlocklist(attempt + 1), 250 * 2 ** attempt);
         return;
       }
+      applyKeywords(res.keywords);
       applyBlocklist(res.channels, res.videos, res.allowlist);
       blocklistLoaded = true;
       showSentLine();
@@ -4242,18 +4225,18 @@
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === MSG.BLOCKLIST_UPDATED) {
       applyBlocklist(msg.channels, msg.videos, msg.allowlist);
-      // a newly-blocked id might match tiles already marked "checked"; force a recheck
-      queryTiles(document).forEach((el) => {
-        delete el.dataset.btChecked;
-      });
-      document.querySelectorAll(POST_SELECTOR).forEach((el) => delete el.dataset.btPost);
-      document.querySelectorAll("[data-bt-comment]").forEach((el) => delete el.dataset.btComment);
-      sweep(document.documentElement);
-      scrubComments(document.documentElement);
+      // a newly-blocked id might match tiles already marked "checked"
+      rejudge();
       scrubOwnChannelPage(document.documentElement);
       // Blocking a channel while you're sitting on its video should take you
       // off that page, not just scrub the tiles around it.
       checkCurrentPageAndRedirect();
+    } else if (msg.type === MSG.LISTS_UPDATED) {
+      applyKeywords(msg.keywords);
+      // The whole index anew: patching just the allow-list half would be a
+      // second copy of the state shared/block-logic.js exists to keep once.
+      applyBlocklist(lastAppliedChannels, lastAppliedVideos, msg.allowlist);
+      rejudge();
     } else if (msg.type === MSG.GET_PAGE_TARGET) {
       sendResponse(getCurrentPageTarget());
     } else if (msg.type === MSG.GET_PAGE_HEALTH) {
