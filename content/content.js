@@ -752,6 +752,7 @@
   // `yt-lockup-view-model` is only ever processed on its own when nothing
   // above already claims one of its ancestors (see queryTiles() below).
   const LOCKUP_SELECTOR = "yt-lockup-view-model";
+  const TILE_SEL = RENDERER_SELECTOR + "," + LOCKUP_SELECTOR;
 
   // Playlist / mix cards (their own tags, plus a lockup that carries a
   // real playlist link — PL… user playlists, UU… uploads, OL… official,
@@ -835,6 +836,13 @@
       if (!el.closest(RENDERER_SELECTOR)) tiles.push(el);
     });
     return tiles;
+  }
+
+  // The tile `node` is in, the outermost where one tile holds another.
+  function outermostTile(node, sel) {
+    let tile = null;
+    for (let t = node.closest(sel); t; t = t.parentElement && t.parentElement.closest(sel)) tile = t;
+    return tile;
   }
 
   function cssStringEscape(s) {
@@ -1137,14 +1145,15 @@
     });
     // Shorts occasionally surface as a plain-looking video tile (e.g. mixed
     // into search results) instead of one of the tags above — catch those
-    // by their link.
-    root.querySelectorAll(RENDERER_SELECTOR).forEach((el) => {
-      if (el.isConnected && el.querySelector('a[href*="/shorts/"]')) {
-        const shelf = findShelfAncestor(el);
-        noteSwitchHidden(1, "Shorts");
-        el.remove();
-        if (shelf) scheduleShelfPrune(shelf);
-      }
+    // by their link. From the link up: asking every tile on the page for one
+    // cost more the longer the feed got, several times a second.
+    root.querySelectorAll('a[href*="/shorts/"]').forEach((a) => {
+      const el = a.isConnected && outermostTile(a, RENDERER_SELECTOR);
+      if (!el) return;
+      const shelf = findShelfAncestor(el);
+      noteSwitchHidden(1, "Shorts");
+      el.remove();
+      if (shelf) scheduleShelfPrune(shelf);
     });
   }
 
@@ -1214,12 +1223,13 @@
         item.remove();
       });
     });
+    const labels = activeNavLabels();
     root
       .querySelectorAll(
         "ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer, ytd-guide-section-renderer, ytm-pivot-bar-item-renderer, ytm-guide-entry-renderer"
       )
       .forEach((el) => {
-        if (activeNavLabels().has(navLabelOf(el).toLowerCase())) el.remove();
+        if (labels.has(navLabelOf(el).toLowerCase())) el.remove();
       });
     // The little-print link list + copyright line at the bottom of the guide.
     // Scoped to ytd-guide-renderer and gated on its distinctive text so this
@@ -1411,10 +1421,11 @@
   function scrubVideoActions(root) {
     if (!anyOn(ACTION_KEYS)) return;
     if (!root.querySelectorAll) return;
+    const labels = activeActionLabels();
     root.querySelectorAll("ytd-watch-metadata #actions").forEach((actions) => {
       actions.querySelectorAll("[aria-label]").forEach((el) => {
         const label = (el.getAttribute("aria-label") || "").trim().toLowerCase();
-        if (!activeActionLabels().has(label) || label.includes("like")) return;
+        if (!labels.has(label) || label.includes("like")) return;
         const wrap =
           el.closest(
             "yt-button-view-model, ytd-button-renderer, ytd-download-button-renderer, ytd-toggle-button-renderer"
@@ -2406,11 +2417,11 @@
     [...new Set([...L.membersOnly, ...L.membership])].map(reEscape).join("|"),
     "i"
   );
+  const BADGE_SEL = "badge-shape, ytd-badge-supported-renderer .badge, .badge, [class*='badge' i]";
+  const isMembersBadge = (b) =>
+    b.classList.contains("badge-style-type-members-only") || membersOnlyText((b.textContent || "").trim());
   function isMembersOnlyTile(el) {
-    if (el.querySelector(".badge-style-type-members-only")) return true;
-    return Array.from(
-      el.querySelectorAll("badge-shape, ytd-badge-supported-renderer .badge, .badge, [class*='badge' i]")
-    ).some((b) => membersOnlyText((b.textContent || "").trim()));
+    return Array.from(el.querySelectorAll(BADGE_SEL)).some(isMembersBadge);
   }
 
   // Whether any channel on the tile resolves to a blocked entry with an age
@@ -2694,13 +2705,15 @@
     if (!anyOn(MEMBERSHIP_KEYS)) return;
     if (!root.querySelectorAll) return;
     if (settings.membersOnlyTiles) {
-      queryTiles(root).forEach((el) => {
-        if (el.isConnected && isMembersOnlyTile(el)) {
-          const shelf = findShelfAncestor(el);
-          noteSwitchHidden(1, "members-only videos");
-          el.remove();
-          if (shelf) scheduleShelfPrune(shelf);
-        }
+      // From the badges up, not tile by tile: see the Shorts links above.
+      root.querySelectorAll(BADGE_SEL).forEach((b) => {
+        if (!isMembersBadge(b) || !b.isConnected) return;
+        const el = outermostTile(b, TILE_SEL);
+        if (!el) return;
+        const shelf = findShelfAncestor(el);
+        noteSwitchHidden(1, "members-only videos");
+        el.remove();
+        if (shelf) scheduleShelfPrune(shelf);
       });
       root.querySelectorAll(SHELF_SELECTOR).forEach((sh) => {
         if (!sh.isConnected) return;
@@ -3105,6 +3118,7 @@
   // continuation cut, and then lost the exhausted flag (and the tally the
   // notice needs) to the reset — the feed stopped with nothing saying so.
   function startPageView() {
+    forgetJudged();
     suppressedOnPage = 0;
     blockedOnPage = 0;
     hiddenOnPage = 0;
@@ -3466,11 +3480,29 @@
     "ytm-compact-video-renderer",
     LOCKUP_SELECTOR
   ].join(",");
+  // What such a tile held when it was last judged here. Judging it again finds
+  // nothing new until something in it changes, and on a long search page every
+  // tile was judged again on every pass. Emptied when the rules change, or the
+  // page does (a tile of the list being played is a video of it, not the list).
+  let judgedAs = new WeakMap();
+  const forgetJudged = () => {
+    judgedAs = new WeakMap();
+  };
+  function tileState(el) {
+    let s = el.getElementsByTagName("*").length + " ";
+    for (const a of el.getElementsByTagName("a")) s += a.getAttribute("href") + " ";
+    return s + el.textContent;
+  }
   function recheckHydratingTiles(root) {
     if (!root.querySelectorAll) return;
     root.querySelectorAll(REHYDRATE_RECHECK_SELECTOR).forEach((el) => {
       if (el.matches(LOCKUP_SELECTOR) && el.closest(RENDERER_SELECTOR)) return; // already covered by its wrapper
-      if (el.dataset.btChecked === "1") delete el.dataset.btChecked;
+      if (el.dataset.btChecked === "1") {
+        const state = tileState(el);
+        if (judgedAs.get(el) === state) return;
+        judgedAs.set(el, state);
+        delete el.dataset.btChecked;
+      }
       processRenderer(el);
     });
     // Video tiles processRenderer left un-checked because a title, duration
@@ -3493,8 +3525,15 @@
     requestAnimationFrame(() => {
       scheduled = false;
       const nodes = Array.from(pending);
+      // One that is gone again, or is inside another that came with it (YouTube
+      // fills a tile in once it is in the page), has nothing of its own to sweep.
+      const inside = (node) => {
+        for (let p = node.parentElement; p; p = p.parentElement) if (pending.has(p)) return true;
+        return false;
+      };
+      const outer = nodes.filter((node) => node.isConnected && !inside(node));
       pending.clear();
-      nodes.forEach(sweep);
+      outer.forEach(sweep);
     });
   }
 
@@ -3502,6 +3541,7 @@
   // keeps several ytd-reel-video-renderer elements mounted at once and just
   // flips which one carries is-active as you scroll, so a plain childList
   // observer never sees the new short arrive.
+  const CAPTIONS_SEL = ".ytp-caption-window-container";
   const observer = new MutationObserver((mutations) => {
     let activeShortChanged = false;
     for (const m of mutations) {
@@ -3511,6 +3551,9 @@
         }
         continue;
       }
+      // Captions: a new line is a new element, every second or two for as long
+      // as a video plays, and nothing in them is ever ours to take out.
+      if (m.addedNodes.length && m.target.closest && m.target.closest(CAPTIONS_SEL)) continue;
       for (const node of m.addedNodes) {
         if (node.nodeType === 1) pending.add(node);
       }
@@ -3564,6 +3607,7 @@
   // ---------- feature toggles (chrome.storage.sync: bt_settings) ----------
   function applySettings(next) {
     settings = resolveSettings(next); // expands legacy coarse keys too
+    forgetJudged();
     staticInstantHideCSS = buildStaticCSS();
     // rebuild the whole stylesheet (static + blocklist halves)
     updateInstantHideBlocklistCSS(lastAppliedChannels, lastAppliedVideos);
@@ -3577,6 +3621,7 @@
   // can't match text — so there's a one-frame window vs. the :has() layer.
   let keywordRec = null; // as stored, for naming the keyword that sent you
   function applyKeywords(rec) {
+    forgetJudged();
     keywordRec = rec || null;
     filterRec = compileFilters(rec);
     postHookConfig();
@@ -3655,6 +3700,7 @@
   let lastAllowlist = {};
 
   function applyBlocklist(channels, videos, allowlist) {
+    forgetJudged();
     blockIndex = buildBlockIndex({
       channels,
       videos,

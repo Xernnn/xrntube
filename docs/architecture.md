@@ -675,6 +675,14 @@ rather than on every mutation, because several full-document
 `querySelectorAll` passes per DOM write made the first page load
 noticeably slower.
 
+**A pass must not cost more the longer the page is.** Look for the rare
+thing (a link to a Short, a members-only badge) and go up to its tile
+(`outermostTile()`); don't ask every tile whether it holds one. A tile
+`recheckHydratingTiles()` has judged is judged again only when what it holds
+has changed (`tileState()`), and all are when the list, the keywords, the
+switches or the page change (`forgetJudged()`). Captions, a new element every
+second or two while a video plays, start no pass (`CAPTIONS_SEL`).
+
 **Keep that list in exactly one place.** `scheduleExtrasScrub()` and the
 `yt-navigate-finish` handler both *call* `runExtras()`; they used to repeat
 its contents inline instead, and anything added to only one of the three
