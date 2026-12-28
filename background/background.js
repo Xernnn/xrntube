@@ -599,10 +599,76 @@ async function saveLists(items) {
   }
 }
 
-async function rebuildDnrRules(state) {
-  const settings = await getSettings();
+// Writes the browser's rules to match the list as it is stored, one write at a
+// time. Two blocks close together (or a block and its lookup, or a sync round)
+// each worked out ids from the rules they had read before the other wrote, so
+// the second asked for ids the first had just taken; the browser refused it
+// and the answer to that cleared every rule. Whoever asks while a write is
+// under way shares the one after it, which reads the list then.
+let dnrQueue = Promise.resolve();
+let dnrWaiting = null;
+function rebuildDnrRules() {
+  if (!dnrWaiting) {
+    dnrWaiting = dnrQueue = dnrQueue.then(async () => {
+      dnrWaiting = null; // what changes from here on needs a write of its own
+      try {
+        await writeDnrRules(await wantedDnrRules(await loadAll()));
+      } catch (err) {
+        console.warn("xrntube: the network rules weren't updated", err);
+      }
+    });
+  }
+  return dnrWaiting;
+}
+
+// What makes two rules the same one, whatever their ids. Read field by field:
+// a browser may hand a rule back with fields nobody set.
+const dnrRuleKey = ({ priority, action, condition: c }) =>
+  JSON.stringify([
+    priority,
+    action.type,
+    (action.redirect && action.redirect.url) || null,
+    c.regexFilter || null,
+    c.urlFilter || null,
+    c.resourceTypes || null,
+    c.excludedRequestDomains || null
+  ]);
+
+// Rules already there stay, under the id they have; only the difference is
+// written, and nothing when there is none. `wanted` rules carry the first id
+// of their range.
+async function writeDnrRules(wanted) {
   const existing = await chrome.declarativeNetRequest.getDynamicRules();
-  const removeRuleIds = existing.map((r) => r.id);
+  const byKey = new Map(wanted.map((r) => [dnrRuleKey(r), r]));
+  const removeRuleIds = [];
+  const taken = new Set();
+  for (const r of existing) {
+    if (byKey.delete(dnrRuleKey(r))) taken.add(r.id);
+    else removeRuleIds.push(r.id);
+  }
+  const nextId = new Map(); // first id of a range -> the next one to try
+  const addRules = [];
+  for (const r of byKey.values()) {
+    let id = nextId.get(r.id) || r.id;
+    while (taken.has(id)) id++;
+    nextId.set(r.id, id + 1);
+    addRules.push({ ...r, id });
+  }
+  if (!removeRuleIds.length && !addRules.length) return;
+  try {
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
+  } catch (err) {
+    // Never let a DNR failure abort a blocklist write — content.js still
+    // enforces everything. Fall back to clearing rules so at least the ones
+    // that would apply aren't stale.
+    console.warn("xrntube: updateDynamicRules failed, clearing dynamic rules", err);
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: existing.map((r) => r.id) });
+  }
+}
+
+// Every rule the list and the switches ask for.
+async function wantedDnrRules(state) {
+  const settings = await getSettings();
 
   // Newest-blocked first, then cap — those are the entries a user is most
   // likely to navigate straight to right now.
@@ -655,9 +721,9 @@ async function rebuildDnrRules(state) {
 
   const addRules = [];
 
-  videoIds.forEach((id, i) => {
+  videoIds.forEach((id) => {
     addRules.push({
-      id: DNR_RULE_ID_BASE_VIDEO + i,
+      id: DNR_RULE_ID_BASE_VIDEO,
       priority: 1,
       // What sent you, for the line Subscriptions shows (sentHash()).
       action: { type: "redirect", redirect: { url: SAFE_LANDING_URL + sentHash("v", id) } },
@@ -676,9 +742,9 @@ async function rebuildDnrRules(state) {
   // use: navigating someone else's embedded player to our Subscriptions feed
   // would be a stranger surprise than an empty frame.
   if (settings.blockInEmbeds) {
-    videoIds.forEach((id, i) => {
+    videoIds.forEach((id) => {
       addRules.push({
-        id: DNR_RULE_ID_BASE_EMBED + i,
+        id: DNR_RULE_ID_BASE_EMBED,
         priority: 2,
         action: { type: "block" },
         condition: {
@@ -689,9 +755,9 @@ async function rebuildDnrRules(state) {
     });
   }
 
-  fullyBlockedChannelPaths.forEach((path, i) => {
+  fullyBlockedChannelPaths.forEach((path) => {
     addRules.push({
-      id: DNR_RULE_ID_BASE_CHANNEL + i,
+      id: DNR_RULE_ID_BASE_CHANNEL,
       priority: 1,
       action: { type: "redirect", redirect: { url: SAFE_LANDING_URL + sentHash("c", path.startsWith("/channel/") ? path.slice(9) : path.slice(1)) } },
       condition: {
@@ -749,15 +815,7 @@ async function rebuildDnrRules(state) {
     });
   }
 
-  try {
-    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
-  } catch (err) {
-    // Never let a DNR failure abort a blocklist write — content.js still
-    // enforces everything. Fall back to clearing rules so at least the ones
-    // that would apply aren't stale.
-    console.warn("xrntube: updateDynamicRules failed, clearing dynamic rules", err);
-    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds }).catch(() => {});
-  }
+  return addRules;
 }
 
 // ---------- scrape a channel's public page (subs + @handle + name) ----------
@@ -1250,7 +1308,7 @@ async function broadcastUpdate(state, { fromSync = false } = {}) {
   for (const tab of tabs) {
     chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
   }
-  await rebuildDnrRules(state);
+  await rebuildDnrRules();
   await scheduleSnoozeEnd(state).catch(() => {});
   if (!fromSync && self.XrnTube.serverSync) self.XrnTube.serverSync.onLocalChange();
 }
@@ -1911,16 +1969,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // since from a device still on an older version.
 chrome.runtime.onStartup.addListener(async () => {
   if (await repairCutHandles().catch(() => false)) self.XrnTube.serverSync.onLocalChange();
-  const state = await loadAll();
-  await rebuildDnrRules(state);
+  await rebuildDnrRules();
   self.XrnTube.serverSync.onPoll();
   checkForUpdate();
   endSnoozes().catch(() => {});
 });
 chrome.runtime.onInstalled.addListener(async () => {
   if (await repairCutHandles().catch(() => false)) self.XrnTube.serverSync.onLocalChange();
-  const state = await loadAll();
-  await rebuildDnrRules(state);
+  await rebuildDnrRules();
   setUpContextMenus();
   endSnoozes().catch(() => {});
 });
@@ -2196,6 +2252,6 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
     self.XrnTube.serverSync.onLocalChange();
   }
   if (settings) {
-    await rebuildDnrRules(await loadAll());
+    await rebuildDnrRules();
   }
 });

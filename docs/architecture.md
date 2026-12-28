@@ -56,11 +56,13 @@ broadcasts `BLOCKLIST_UPDATED` to every open YouTube tab after each write.
 `rebuildDnrRules()` assigns rule IDs from fixed bases —
 `DNR_RULE_ID_BASE_VIDEO = 100000`, `DNR_RULE_ID_BASE_EMBED = 300000` (the
 `sub_frame` block rules, see [fragility.md](fragility.md) → embeds) and
-`DNR_RULE_ID_BASE_CHANNEL = 500000` are *bases*, one rule at `base + index`
-per blocklist entry, while
+`DNR_RULE_ID_BASE_CHANNEL = 500000` are *bases*, one rule per blocklist
+entry at the first free ID from there, while
 `DNR_RULE_ID_HOME = 900001` / `DNR_RULE_ID_SHORTS = 900002` are singletons
-always present regardless of the blocklist. Every call clears all dynamic
-rules and re-adds from scratch, so the ID ranges only need to not collide.
+always present regardless of the blocklist. Only the difference from the
+rules already there is written (a rule kept keeps its ID, whatever its place
+in the list), and calls take turns: two at once each picked IDs the other
+had just taken, and Chrome refusing the second cleared every rule.
 Rules are **capped** (`DNR_MAX_VIDEO_RULES = 800` — regex-filtered, under
 Chrome's 1000 regex-rule limit; `DNR_MAX_CHANNEL_RULES = 3000` — url-filtered,
 `||youtube.com/@foo^`: anchored at the host and closed by `^`, since a bare
