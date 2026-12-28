@@ -1558,6 +1558,10 @@ const WEB_ID_RE = {
   [MSG.BLOCK_PLAYLIST]: PLAYLIST_ID_RE,
   [MSG.UNBLOCK_PLAYLIST]: PLAYLIST_ID_RE
 };
+// The name or title that comes with it is kept, synced and drawn on every
+// device: text, and no longer than a title can be. Never half an emoji where it
+// is cut: an older sync server can't store one.
+const labelOf = (v) => (typeof v === "string" ? v.slice(0, 300).replace(/[\uD800-\uDBFF]$/, "") : "");
 const webIdOk = (msg) =>
   msg.type === MSG.EMBED_BLOCKED
     ? typeof msg.videoId === "string" && DNR_VIDEO_ID_RE.test(msg.videoId)
@@ -1609,7 +1613,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const mode = msg.mode === CHANNEL_MODE.EXCEPT_WHITELIST ? CHANNEL_MODE.EXCEPT_WHITELIST : CHANNEL_MODE.FULL;
           const days = snoozeDays(msg.days);
           const until = days ? syncedNow() + days * DAY_MS : 0;
-          let state = await addEntry("channel", msg.id, msg.name, { mode, whitelist: {}, ...(until ? { until } : {}) });
+          let state = await addEntry("channel", msg.id, labelOf(msg.name), { mode, whitelist: {}, ...(until ? { until } : {}) });
           // Already blocked: a snooze moves to its new end, or ends with a
           // block for good; a block for good stays one.
           if (state.result === false) state = await resnooze(msg.id, until);
@@ -1706,7 +1710,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           break;
         }
         case MSG.BLOCK_VIDEO: {
-          const state = await addEntry("video", msg.id, msg.title);
+          const state = await addEntry("video", msg.id, labelOf(msg.title));
           await broadcastUpdate(state);
           sendResponse({ ok: true });
           break;
@@ -1714,7 +1718,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         case MSG.BLOCK_PLAYLIST: {
           // In the `videos` map under its own id (see PLAYLIST_ID_RE): it
           // syncs, undoes and restores as a video does.
-          const state = await addEntry("video", msg.id, typeof msg.title === "string" ? msg.title.slice(0, 300) : "");
+          const state = await addEntry("video", msg.id, labelOf(msg.title));
           await broadcastUpdate(state);
           sendResponse({ ok: true });
           break;

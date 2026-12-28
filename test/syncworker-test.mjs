@@ -944,6 +944,17 @@ const timersAsk = async (d, srv, edit = (c) => c) => {
   d.local.bt_blocklist.channels["UC" + "a".repeat(22)] && d.local.bt_blocklist.videos.abcdefghijk && d.local.bt_blocklist.channels["@caf%C3%A9"]
     ? ok("from a tab, a block or an unblock naming no channel or video id of a tile's shape is refused and stores nothing; a UC id, an @handle and an 11-character video id still go through")
     : fail("ids from a tab: " + JSON.stringify({ odd, unchanged, fetched, good, channels: Object.keys(d.local.bt_blocklist.channels) }));
+
+  // So was the name or title beside it, of any kind and any length.
+  await d.sendFromTab({ type: "BLOCK_CHANNEL", id: "@longname", name: "n".repeat(100000) });
+  await d.sendFromTab({ type: "BLOCK_CHANNEL", id: "@oddname", name: { not: "text" } });
+  await d.sendFromTab({ type: "BLOCK_VIDEO", id: "longtitle01", title: "t".repeat(299) + "\u{1F600} and on" });
+  await d.sendFromTab({ type: "BLOCK_PLAYLIST", id: "PL" + "a".repeat(32), title: "p".repeat(299) + "\u{1F600} and on" });
+  const { channels: c, videos: v } = d.local.bt_blocklist;
+  const names = [c["@longname"].name, c["@oddname"].name, v.longtitle01.title, v["PL" + "a".repeat(32)].title];
+  JSON.stringify(names) === JSON.stringify(["n".repeat(300), "", "t".repeat(299), "p".repeat(299)])
+    ? ok("…and the name or title beside it is kept as text of 300 characters at most, with no half emoji where it was cut")
+    : fail("names from a tab: " + JSON.stringify(names.map((n) => (typeof n === "string" ? [n.length, n.slice(-3)] : n))));
 }
 
 // ---- 7b. two numbers, one answer ----
