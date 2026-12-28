@@ -12,6 +12,9 @@ import { chromium } from "playwright";
 //   - a tile already looked at is still taken when what it needed came late:
 //     its channel's name, a members-only badge, a link to a Short; and so is
 //     one YouTube fills with another video
+//   - the stylesheet that hides blocked tiles before they are ever painted
+//     looks through a tile once, not once for each of a thousand links, and
+//     hides what it should
 //
 // Offline: content.js as a page script with a stand-in for chrome.*, as in
 // switchload-test, so the questions can be counted.
@@ -41,7 +44,16 @@ const stub = () => {
     }
   }
   const event = { addListener() {}, removeListener() {} };
-  const list = { channels: { "@badchan": { name: "Bad", ts: 1 } }, videos: { badvideo000: { title: "Bad", ts: 1 } }, allowlist: {}, keywords: null };
+  const list = {
+    channels: {
+      "@badchan": { name: "Bad", ts: 1 },
+      ["UC" + "b".repeat(22)]: { name: "By id", ts: 1, handle: "@byid" },
+      "@softchan": { name: "Videos only", ts: 1, mode: "exceptWhitelist", whitelist: { softkept000: "Kept" } }
+    },
+    videos: { badvideo000: { title: "Bad", ts: 1 }, ["PL" + "p".repeat(32)]: { title: "A list", ts: 1 } },
+    allowlist: {},
+    keywords: null
+  };
   Object.defineProperty(window, "chrome", {
     configurable: true,
     value: {
@@ -138,6 +150,26 @@ try {
   before.every(Boolean) && JSON.stringify(after) === JSON.stringify({ byline: false, reused: false, members: false, membersold: false, short: false, stays: true, staysold: true })
     ? ok("tiles already looked at still go when their channel, a members-only badge or a link to a Short comes late, or another video takes their place")
     : fail("late arrivals: " + JSON.stringify({ before, after }));
+
+  // Read as the tiles go in, before the script has had a turn at them.
+  const css = await p.evaluate(() => {
+    const uc = "/channel/UC" + "b".repeat(22);
+    const list = "/watch?v=anyvideo000&list=PL" + "p".repeat(32);
+    const card = (href, more = "") => `<ytd-video-renderer><a href="/watch?v=plainvideo0">x</a><a href="${href}">y</a>${more}</ytd-video-renderer>`;
+    const cases = {
+      handle: card("/@BadChan"), otherHandle: card("/@byid"), id: card(uc), video: card("/watch?v=badvideo000&t=3s"), short: card("/shorts/badvideo000"), list: card(list + "&index=2"), listLast: card(list),
+      soft: card("/@softchan"), softKept: card("/@softchan", '<a href="/watch?v=softkept000">z</a>'),
+      plain: card("/@badchannel"), queueRow: card(list).replaceAll("ytd-video-renderer", "ytd-playlist-panel-video-renderer"), softCard: card("/@softchan").replaceAll("ytd-video-renderer", "ytd-channel-renderer")
+    };
+    const shown = Object.entries(cases).filter(([, html]) => {
+      add(html);
+      return getComputedStyle(document.getElementById("contents").lastElementChild).display !== "none";
+    });
+    const rule = [...document.getElementById("bt-instant-hide").sheet.cssRules].find((r) => /badvideo000/.test(r.selectorText || ""));
+    return { shown: shown.map(([name]) => name).join(" "), links: (rule.selectorText.match(/\ba\[href/g) || []).length };
+  });
+  css.shown === "softKept plain queueRow softCard" ? ok("a blocked channel's, video's and playlist's tile is hidden before it is painted, under either name of the channel; a kept video, a queue row and a videos-only channel's card aren't") : fail("hidden before paint: " + JSON.stringify(css));
+  css.links === 0 ? ok("…by a rule that looks through a tile once for all of them") : fail(`the hiding rule looks through a tile for each of ${css.links} links`);
   !errors.length || fail("errors on the page: " + errors.join("; "));
 } catch (e) {
   fail(e.stack || String(e));

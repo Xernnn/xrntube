@@ -476,7 +476,10 @@ and does four jobs of its own:
    baseline). Entries past the cap lose only the pre-paint hide, never the
    block: the JS scrub still removes them a frame later, and they are the
    least recently blocked, so the ones you are least likely to meet.
-   Raising it back up is a real, measurable tax on every page. Because `:has()` is
+   Raising it back up is a real, measurable tax on every page. All the links
+   go into one `:has(a:is([href=…], …))`: side by side in the `:has()`
+   (`a[href=…], a[href=…]`), each made the browser look through every tile
+   again, 2 to 3 times the style work. Because `:has()` is
    matched continuously by the browser's style engine as part of normal
    layout — not by a JS callback reacting after the fact — this hides a
    tile before the `MutationObserver` below would ever get a turn to run,

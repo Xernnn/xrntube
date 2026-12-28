@@ -895,7 +895,10 @@
 
   function updateInstantHideBlocklistCSS(channels, videos) {
     // FULL-blocked channels + individually-blocked videos: hide the tile
-    // outright, same rule for all of them.
+    // outright, same rule for all of them. Each is the part of a selector a
+    // link is matched by, and all go into one `:has(a:is(…))`: as a thousand
+    // `a[…]` side by side in the `:has()`, the browser looked through every
+    // tile a thousand times, 2.5 times the work.
     const inner = [];
     // EXCEPT_WHITELIST channels each need their own rule, since each has a
     // different whitelist — "hide any tile that (a) links to this channel,
@@ -925,13 +928,13 @@
       // no handle yet. `i` so /@MKBHD matches a stored @mkbhd.
       const links = [];
       if (entry && entry.handle) {
-        links.push(`a[href="${cssStringEscape("/" + entry.handle)}" i]`);
+        links.push(`[href="${cssStringEscape("/" + entry.handle)}" i]`);
       }
       if (entry && entry.ucid) {
-        links.push(`a[href="${cssStringEscape("/channel/" + entry.ucid)}"]`);
+        links.push(`[href="${cssStringEscape("/channel/" + entry.ucid)}"]`);
       }
-      links.push(`a[href="${cssStringEscape(key.startsWith("@") ? "/" + key : "/channel/" + key)}"${key.startsWith("@") ? " i" : ""}]`);
-      const channelLink = links.join(",");
+      links.push(`[href="${cssStringEscape(key.startsWith("@") ? "/" + key : "/channel/" + key)}"${key.startsWith("@") ? " i" : ""}]`);
+      const channelLink = `a:is(${links.join(",")})`;
       if (entry && entry.mode === CHANNEL_MODE.EXCEPT_WHITELIST) {
         // Playlists + community posts by a soft-blocked channel go regardless
         // of the age rule (a playlist has no single date). FULL channels get
@@ -956,7 +959,7 @@
           `:is(${RENDERER_SELECTOR},${LOCKUP_SELECTOR}):not(${CHANNEL_CARD_TAGS}):has(${channelLink}):has(a[href*="v="],a[href*="/shorts/"])${notClause}`
         );
       } else {
-        inner.push(channelLink);
+        inner.push(...links);
       }
     }
     const lists = [];
@@ -964,8 +967,8 @@
       const esc = cssStringEscape(id);
       // A playlist or Mix blocked by its id: a tile linking that list, but
       // not a row of it (see tileListId()).
-      if (PLAYLIST_ID_RE.test(id)) lists.push(`a[href*="list=${esc}&"]`, `a[href$="list=${esc}"]`);
-      else inner.push(`a[href*="v=${esc}"]`, `a[href*="/shorts/${esc}"]`);
+      if (PLAYLIST_ID_RE.test(id)) lists.push(`[href*="list=${esc}&"]`, `[href$="list=${esc}"]`);
+      else inner.push(`[href*="v=${esc}"]`, `[href*="/shorts/${esc}"]`);
     }
 
     const rules = [];
@@ -973,12 +976,12 @@
       // POST_SELECTOR in the :is() so a FULL-blocked channel's community
       // posts are hidden by the same rule (a post carries the author link).
       rules.push(
-        `:is(${RENDERER_SELECTOR},${LOCKUP_SELECTOR},${POST_SELECTOR}):has(${inner.join(",")}) { display: none !important; }`
+        `:is(${RENDERER_SELECTOR},${LOCKUP_SELECTOR},${POST_SELECTOR}):has(a:is(${inner.join(",")})) { display: none !important; }`
       );
     }
     exceptRules.forEach((sel) => rules.push(`${sel} { display: none !important; }`));
     if (lists.length) {
-      rules.push(`:is(${RENDERER_SELECTOR},${LOCKUP_SELECTOR}):not(${PLAYLIST_ROW_TAGS}):has(${lists.join(",")}) { display: none !important; }`);
+      rules.push(`:is(${RENDERER_SELECTOR},${LOCKUP_SELECTOR}):not(${PLAYLIST_ROW_TAGS}):has(a:is(${lists.join(",")})) { display: none !important; }`);
     }
 
     lastAppliedChannels = channels;
