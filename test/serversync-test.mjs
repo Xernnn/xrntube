@@ -46,6 +46,8 @@ import { chromium } from "playwright";
 //   - a Content-Length that isn't a number gets a 400
 //   - a document nested too deep to write back gets a 400, before anything is
 //     written; one nested up to the limit is taken
+//   - a title holding half an emoji is stored with a stand-in for it, and the
+//     device that sent it goes on syncing
 //   - a state.json that can't be read is kept aside, and the newest earlier
 //     copy stands in for it, never an empty document
 //   - a device token (Bearer xrndev_…) signs in as its user; one for other
@@ -69,7 +71,7 @@ const PASS = "pässword-123"; // non-ASCII on purpose: Basic auth must survive i
 const SLOW_USER = "slowhash";
 // A third, for two right logins being checked at the same time.
 const THIRD_USER = "third";
-// A fourth, whose state only the over-deep documents touch.
+// A fourth, whose state only the over-deep and the half-emoji documents touch.
 const DEEP_USER = "deep";
 // A fifth, whose state.json is damaged on purpose.
 const DAMAGED_USER = "damaged";
@@ -798,6 +800,18 @@ try {
     atLimit === 200 && pastLimit === 400
       ? ok(`a document nested ${maxDepth} deep is taken, and one level more is refused`)
       : fail(`nested to the limit (${maxDepth}): ${atLimit} (want 200), one more: ${pastLimit} (want 400)`);
+
+    // ---- a title holding half an emoji ----
+    // JSON.stringify writes a lone surrogate as "\ud83d" and json.loads takes
+    // it, but UTF-8 can't hold it: the write raised, with no answer, and the
+    // same for every later push from the device whose list the title is in.
+    const cut = JSON.stringify({ videos: { ANmTVYkEtLw: { title: "Cut here \ud83d", ts: 1 }, whole: { title: "Whole \u{1F600}", ts: 1 } } });
+    const [half] = await putDeep(cut, 2);
+    const kept = await fetch(`${URL_}/state`, { headers: { Authorization: "Basic " + Buffer.from(`${DEEP_USER}:deep-pass`).toString("base64") } });
+    const videos = kept.ok ? (await kept.json()).videos : null;
+    half === 200 && videos && videos.ANmTVYkEtLw.title === "Cut here \ufffd" && videos.whole.title === "Whole \u{1F600}"
+      ? ok("a title holding half an emoji is taken, with a stand-in for the half; a whole one is kept as it is")
+      : fail(`half an emoji in a title: ${half} (want 200), then ${JSON.stringify(videos)}`);
   }
 
   // ---- a state.json that can't be read ----
