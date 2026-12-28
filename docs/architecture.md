@@ -273,7 +273,10 @@ storage normalises something away from the merge never matches, and quietly
 goes back to downloading the whole list every poll. One wake is also one
 pull: `onPoll()` skips while a cycle runs or for `SYNC.POLL_FRESH_MS` after
 one, because the alarm usually wakes a stopped worker whose `init()` is
-already pulling.
+already pulling. The alarm runs every `SYNC.POLL_PERIOD_MIN` (3 minutes)
+while a YouTube tab is open, and every `SYNC.IDLE_PERIOD_MIN` (30) once a poll
+finds none (`pollAlarm()`); a page's `GET_BLOCKLIST` pulls and puts it back
+to 3, and so does any change made here.
 
 `history()` / `historyItem()` read the server's kept copies
 (`GET /history`, `GET /history/<name>`). There is no "roll back": the options

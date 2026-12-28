@@ -694,10 +694,13 @@
     // onStartup calls it too. The alarm usually wakes a stopped worker, whose
     // init() is already pulling by now (it was ahead in line for `ready`): a
     // poll that queued a rerun behind it fetched the whole list twice a poll.
+    // Resolves once that round is over, to whether it failed and the next try
+    // shouldn't be far off.
     async onPoll() {
       if (ready) await ready;
-      if (!enabled() || heldBack() || running || host.now() - (cfg.lastPulledAt || 0) < SYNC.POLL_FRESH_MS) return;
-      cycle();
+      if (running) await cycleDone;
+      else if (enabled() && !heldBack() && host.now() - (cfg.lastPulledAt || 0) >= SYNC.POLL_FRESH_MS) await cycle();
+      return enabled() && !heldBack() && !!cfg.lastError;
     },
 
     // options page: connect with { url, user, password } or { url, user,

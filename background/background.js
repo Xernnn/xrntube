@@ -256,9 +256,12 @@ async function endSnoozes() {
     if (!ended.length) return false;
   });
   if (ended.length) await broadcastUpdate(state);
-  // Due, but not yet read back from the server: look again after a pull or two
-  // (every few minutes while sync works).
-  if (waiting) chrome.alarms.create(SNOOZE_ALARM, { when: Date.now() + 5 * 60 * 1000 });
+  // Due, but not yet read back from the server: pull now, the next poll may be
+  // half an hour off, and look again in a few minutes.
+  if (waiting) {
+    chrome.alarms.create(SNOOZE_ALARM, { when: Date.now() + 5 * 60 * 1000 });
+    self.XrnTube.serverSync.onPoll();
+  }
   else if (!ended.length) await scheduleSnoozeEnd(state);
   return ended;
 }
@@ -1309,8 +1312,9 @@ async function applyChannelInfo(map) {
 
 // ---------- broadcast fresh blocklist to every open YouTube tab ----------
 // Sends every open YouTube tab what `make()` answers, made only if there is one.
+const youtubeTabs = () => chrome.tabs.query({ url: ["*://www.youtube.com/*", "*://m.youtube.com/*"] });
 async function tellTabs(make) {
-  const tabs = await chrome.tabs.query({ url: ["*://www.youtube.com/*", "*://m.youtube.com/*"] });
+  const tabs = await youtubeTabs();
   if (!tabs.length) return;
   const payload = await make();
   for (const tab of tabs) chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
@@ -1347,7 +1351,10 @@ async function broadcastUpdate(state, { fromSync = false } = {}) {
   }));
   await rebuildDnrRules();
   await scheduleSnoozeEnd(state).catch(() => {});
-  if (!fromSync && self.XrnTube.serverSync) self.XrnTube.serverSync.onLocalChange();
+  if (!fromSync && self.XrnTube.serverSync) {
+    self.XrnTube.serverSync.onLocalChange();
+    pollEvery(SYNC.POLL_PERIOD_MIN); // tries that push again soon if it fails
+  }
 }
 
 // ---------- looking channels up, gently ----------
@@ -1582,6 +1589,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             allowlist: (r[ALLOWLIST_KEY] && r[ALLOWLIST_KEY].list) || {},
             keywords: r[KEYWORDS_KEY] || null
           });
+          // A YouTube page has opened: the list may be half an hour old by now
+          // (see pollAlarm()). Not for the options page, which asks again after
+          // every write to storage, a failed round's included.
+          if (!fromExtensionPage(sender)) {
+            pollEvery(SYNC.POLL_PERIOD_MIN);
+            self.XrnTube.serverSync.onPoll();
+          }
           break;
         }
         case MSG.ALLOW_CHANNEL:
@@ -2139,11 +2153,25 @@ self.XrnTube.serverSync.init(syncHost);
 // sleeps, and this is its backstop. The alarm is created only when missing
 // (or set to another period): creating it again restarts its period, and the
 // worker wakes for every page load.
-chrome.alarms.get(SYNC.POLL_ALARM).then((a) => {
-  if (!a || a.periodInMinutes !== SYNC.POLL_PERIOD_MIN) chrome.alarms.create(SYNC.POLL_ALARM, { periodInMinutes: SYNC.POLL_PERIOD_MIN });
-});
+async function pollEvery(minutes) {
+  const a = await chrome.alarms.get(SYNC.POLL_ALARM);
+  if (!a || (minutes && a.periodInMinutes !== minutes)) {
+    chrome.alarms.create(SYNC.POLL_ALARM, { periodInMinutes: minutes || SYNC.POLL_PERIOD_MIN });
+  }
+}
+pollEvery();
+// With no YouTube tab open nothing here uses a newer list, yet every three
+// minutes, day and night, the worker woke, read and hashed the whole list and
+// asked the server whether it had changed. So the polls then come twice an
+// hour, until a YouTube page opens or something is changed on this device;
+// one that failed is still tried again at the usual pace.
+async function pollAlarm() {
+  const failed = await self.XrnTube.serverSync.onPoll();
+  const open = (await youtubeTabs()).length > 0;
+  await pollEvery(open || failed ? SYNC.POLL_PERIOD_MIN : SYNC.IDLE_PERIOD_MIN);
+}
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === SYNC.POLL_ALARM) self.XrnTube.serverSync.onPoll();
+  if (alarm.name === SYNC.POLL_ALARM) pollAlarm();
   if (alarm.name === SWEEP_ALARM) kickSweep();
   if (alarm.name === UPDATE_ALARM) checkForUpdate();
   if (alarm.name === SNOOZE_ALARM) endSnoozes().catch(() => {});
@@ -2295,7 +2323,10 @@ loadSweep().then((s) => {
 chrome.storage.onChanged.addListener(async (changes, area) => {
   const settings = area === "sync" && changes[SETTINGS_KEY];
   const lists = area === "local" && (changes[KEYWORDS_KEY] || changes[ALLOWLIST_KEY]);
-  if (settings || lists) self.XrnTube.serverSync.onLocalChange();
+  if (settings || lists) {
+    self.XrnTube.serverSync.onLocalChange();
+    pollEvery(SYNC.POLL_PERIOD_MIN);
+  }
   if (lists) {
     await tellTabs(async () => {
       const r = await chrome.storage.local.get([KEYWORDS_KEY, ALLOWLIST_KEY]);
