@@ -85,7 +85,7 @@ await vp.goto("https://www.youtube.com/feed/subscriptions", { waitUntil: "domcon
 await vp.waitForTimeout(5000);
 const hasUcidRule = await vp.evaluate((uc) => {
   const s = document.getElementById("bt-instant-hide");
-  return !!s && s.textContent.includes('a[href="/channel/' + uc + '"]');
+  return !!s && s.textContent.includes('[href="/channel/' + uc + '"]');
 }, vv.ucid);
 await vp.close();
 hasUcidRule ? ok("instant-hide CSS emits a /channel/UC… rule for the @handle entry") : fail("no ucid CSS rule");
@@ -116,8 +116,8 @@ const styleStats = await yt.evaluate(() => {
   const s = document.getElementById("bt-instant-hide");
   const t = s ? s.textContent : "";
   return {
-    channelSelectors: (t.match(/a\[href="\/(channel\/UC|@)/g) || []).length,
-    videoSelectors: (t.match(/a\[href\*="v=/g) || []).length,
+    channelSelectors: (t.match(/\[href="\/(channel\/UC|@)/g) || []).length,
+    videoSelectors: (t.match(/\[href\*="v=/g) || []).length,
   };
 });
 await yt.close();

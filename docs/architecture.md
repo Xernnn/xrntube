@@ -53,14 +53,24 @@ and leaves the synced copy for a browser on the same account still on an
 older version (removing it would read there as every keyword deleted). Also rebuilds
 `declarativeNetRequest` dynamic rules whenever the blocklist changes, and
 broadcasts `BLOCKLIST_UPDATED` to every open YouTube tab after each write.
+**`chrome.storage.local` is closed to content scripts**
+(`setAccessLevel("TRUSTED_CONTEXTS")` as the worker starts): the sync login
+is in it, and content scripts live in YouTube's renderer. A tab gets the list,
+the never-block list and the keywords from `GET_BLOCKLIST`, `BLOCKLIST_UPDATED`
+and `LISTS_UPDATED` (either of the two short lists changed), with only the
+fields it uses (`forTab()`), and listens to `chrome.storage.sync.onChanged`
+alone: `chrome.storage.onChanged` hands it every local write too, the whole
+list twice over. Firefox may not have `setAccessLevel`.
 `rebuildDnrRules()` assigns rule IDs from fixed bases —
 `DNR_RULE_ID_BASE_VIDEO = 100000`, `DNR_RULE_ID_BASE_EMBED = 300000` (the
 `sub_frame` block rules, see [fragility.md](fragility.md) → embeds) and
-`DNR_RULE_ID_BASE_CHANNEL = 500000` are *bases*, one rule at `base + index`
-per blocklist entry, while
+`DNR_RULE_ID_BASE_CHANNEL = 500000` are *bases*, one rule per blocklist
+entry at the first free ID from there, while
 `DNR_RULE_ID_HOME = 900001` / `DNR_RULE_ID_SHORTS = 900002` are singletons
-always present regardless of the blocklist. Every call clears all dynamic
-rules and re-adds from scratch, so the ID ranges only need to not collide.
+always present regardless of the blocklist. Only the difference from the
+rules already there is written (a rule kept keeps its ID, whatever its place
+in the list), and calls take turns: two at once each picked IDs the other
+had just taken, and Chrome refusing the second cleared every rule.
 Rules are **capped** (`DNR_MAX_VIDEO_RULES = 800` — regex-filtered, under
 Chrome's 1000 regex-rule limit; `DNR_MAX_CHANNEL_RULES = 3000` — url-filtered,
 `||youtube.com/@foo^`: anchored at the host and closed by `^`, since a bare
@@ -263,7 +273,10 @@ storage normalises something away from the merge never matches, and quietly
 goes back to downloading the whole list every poll. One wake is also one
 pull: `onPoll()` skips while a cycle runs or for `SYNC.POLL_FRESH_MS` after
 one, because the alarm usually wakes a stopped worker whose `init()` is
-already pulling.
+already pulling. The alarm runs every `SYNC.POLL_PERIOD_MIN` (3 minutes)
+while a YouTube tab is open, and every `SYNC.IDLE_PERIOD_MIN` (30) once a poll
+finds none (`pollAlarm()`); a page's `GET_BLOCKLIST` pulls and puts it back
+to 3, and so does any change made here.
 
 `history()` / `historyItem()` read the server's kept copies
 (`GET /history`, `GET /history/<name>`). There is no "roll back": the options
@@ -463,7 +476,10 @@ and does four jobs of its own:
    baseline). Entries past the cap lose only the pre-paint hide, never the
    block: the JS scrub still removes them a frame later, and they are the
    least recently blocked, so the ones you are least likely to meet.
-   Raising it back up is a real, measurable tax on every page. Because `:has()` is
+   Raising it back up is a real, measurable tax on every page. All the links
+   go into one `:has(a:is([href=…], …))`: side by side in the `:has()`
+   (`a[href=…], a[href=…]`), each made the browser look through every tile
+   again, 2 to 3 times the style work. Because `:has()` is
    matched continuously by the browser's style engine as part of normal
    layout — not by a JS callback reacting after the fact — this hides a
    tile before the `MutationObserver` below would ever get a turn to run,
@@ -583,10 +599,10 @@ goes through it, rebuilds the static instant-hide stylesheet
 (`buildStaticCSS()` joins the `STATIC_CSS_PARTS` whose **leaf** key is on,
 so the CSS layer is per-element too) plus the blocklist half, and — on a
 *live* change — re-runs `runExtras()`. The startup `runExtras()` is deferred
-until the settings (`chrome.storage.sync`) and the keywords
-(`chrome.storage.local`) are both read (`settingsLoaded`), because a
-`remove*` a user has turned off must not fire its irreversible `.remove()`
-once before their settings arrive. `chrome.storage.onChanged` keeps it live.
+until the settings (`chrome.storage.sync`) are read (`settingsLoaded`),
+because a `remove*` a user has turned off must not fire its irreversible
+`.remove()` once before their settings arrive.
+`chrome.storage.sync.onChanged` keeps it live.
 Blocklist enforcement itself has no toggle — it's the point of the extension.
 
 A scrub that covers several leaves bails early only when *nothing* in its
@@ -661,6 +677,14 @@ run through the `scheduleExtrasScrub()` throttle — at most every ~400ms
 rather than on every mutation, because several full-document
 `querySelectorAll` passes per DOM write made the first page load
 noticeably slower.
+
+**A pass must not cost more the longer the page is.** Look for the rare
+thing (a link to a Short, a members-only badge) and go up to its tile
+(`outermostTile()`); don't ask every tile whether it holds one. A tile
+`recheckHydratingTiles()` has judged is judged again only when what it holds
+has changed (`tileState()`), and all are when the list, the keywords, the
+switches or the page change (`forgetJudged()`). Captions, a new element every
+second or two while a video plays, start no pass (`CAPTIONS_SEL`).
 
 **Keep that list in exactly one place.** `scheduleExtrasScrub()` and the
 `yt-navigate-finish` handler both *call* `runExtras()`; they used to repeat
