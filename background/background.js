@@ -59,6 +59,20 @@ const entryStamp = (e) => (e ? e.updated_at || e.ts || 0 : 0);
 // the sync merge included — sees an entry gone without the tombstone that
 // records its removal, or the other way round.
 const BLOCKLIST_KEY = STORAGE.BLOCKLIST_KEY;
+
+// Local storage is closed to the pages: it holds the sync login beside the
+// lists, and a content script lives in YouTube's renderer, so one that
+// YouTube's page took over could read the login there or write the list past
+// every check on messages. The browser also sent every tab the whole list,
+// old and new, on each write to it. A tab is told what it needs instead
+// (GET_BLOCKLIST, BLOCKLIST_UPDATED, LISTS_UPDATED). Firefox may lack the
+// setting; there the tabs just don't ask.
+(async () => {
+  try {
+    await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+  } catch {}
+})();
+
 let migrated = null;
 // Every earlier layout moved into this one, once per worker start, before
 // anything reads the list, the keywords or the never-block list.
@@ -242,9 +256,12 @@ async function endSnoozes() {
     if (!ended.length) return false;
   });
   if (ended.length) await broadcastUpdate(state);
-  // Due, but not yet read back from the server: look again after a pull or two
-  // (every few minutes while sync works).
-  if (waiting) chrome.alarms.create(SNOOZE_ALARM, { when: Date.now() + 5 * 60 * 1000 });
+  // Due, but not yet read back from the server: pull now, the next poll may be
+  // half an hour off, and look again in a few minutes.
+  if (waiting) {
+    chrome.alarms.create(SNOOZE_ALARM, { when: Date.now() + 5 * 60 * 1000 });
+    self.XrnTube.serverSync.onPoll();
+  }
   else if (!ended.length) await scheduleSnoozeEnd(state);
   return ended;
 }
@@ -599,10 +616,76 @@ async function saveLists(items) {
   }
 }
 
-async function rebuildDnrRules(state) {
-  const settings = await getSettings();
+// Writes the browser's rules to match the list as it is stored, one write at a
+// time. Two blocks close together (or a block and its lookup, or a sync round)
+// each worked out ids from the rules they had read before the other wrote, so
+// the second asked for ids the first had just taken; the browser refused it
+// and the answer to that cleared every rule. Whoever asks while a write is
+// under way shares the one after it, which reads the list then.
+let dnrQueue = Promise.resolve();
+let dnrWaiting = null;
+function rebuildDnrRules() {
+  if (!dnrWaiting) {
+    dnrWaiting = dnrQueue = dnrQueue.then(async () => {
+      dnrWaiting = null; // what changes from here on needs a write of its own
+      try {
+        await writeDnrRules(await wantedDnrRules(await loadAll()));
+      } catch (err) {
+        console.warn("xrntube: the network rules weren't updated", err);
+      }
+    });
+  }
+  return dnrWaiting;
+}
+
+// What makes two rules the same one, whatever their ids. Read field by field:
+// a browser may hand a rule back with fields nobody set.
+const dnrRuleKey = ({ priority, action, condition: c }) =>
+  JSON.stringify([
+    priority,
+    action.type,
+    (action.redirect && action.redirect.url) || null,
+    c.regexFilter || null,
+    c.urlFilter || null,
+    c.resourceTypes || null,
+    c.excludedRequestDomains || null
+  ]);
+
+// Rules already there stay, under the id they have; only the difference is
+// written, and nothing when there is none. `wanted` rules carry the first id
+// of their range.
+async function writeDnrRules(wanted) {
   const existing = await chrome.declarativeNetRequest.getDynamicRules();
-  const removeRuleIds = existing.map((r) => r.id);
+  const byKey = new Map(wanted.map((r) => [dnrRuleKey(r), r]));
+  const removeRuleIds = [];
+  const taken = new Set();
+  for (const r of existing) {
+    if (byKey.delete(dnrRuleKey(r))) taken.add(r.id);
+    else removeRuleIds.push(r.id);
+  }
+  const nextId = new Map(); // first id of a range -> the next one to try
+  const addRules = [];
+  for (const r of byKey.values()) {
+    let id = nextId.get(r.id) || r.id;
+    while (taken.has(id)) id++;
+    nextId.set(r.id, id + 1);
+    addRules.push({ ...r, id });
+  }
+  if (!removeRuleIds.length && !addRules.length) return;
+  try {
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
+  } catch (err) {
+    // Never let a DNR failure abort a blocklist write — content.js still
+    // enforces everything. Fall back to clearing rules so at least the ones
+    // that would apply aren't stale.
+    console.warn("xrntube: updateDynamicRules failed, clearing dynamic rules", err);
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: existing.map((r) => r.id) });
+  }
+}
+
+// Every rule the list and the switches ask for.
+async function wantedDnrRules(state) {
+  const settings = await getSettings();
 
   // Newest-blocked first, then cap — those are the entries a user is most
   // likely to navigate straight to right now.
@@ -655,9 +738,9 @@ async function rebuildDnrRules(state) {
 
   const addRules = [];
 
-  videoIds.forEach((id, i) => {
+  videoIds.forEach((id) => {
     addRules.push({
-      id: DNR_RULE_ID_BASE_VIDEO + i,
+      id: DNR_RULE_ID_BASE_VIDEO,
       priority: 1,
       // What sent you, for the line Subscriptions shows (sentHash()).
       action: { type: "redirect", redirect: { url: SAFE_LANDING_URL + sentHash("v", id) } },
@@ -676,9 +759,9 @@ async function rebuildDnrRules(state) {
   // use: navigating someone else's embedded player to our Subscriptions feed
   // would be a stranger surprise than an empty frame.
   if (settings.blockInEmbeds) {
-    videoIds.forEach((id, i) => {
+    videoIds.forEach((id) => {
       addRules.push({
-        id: DNR_RULE_ID_BASE_EMBED + i,
+        id: DNR_RULE_ID_BASE_EMBED,
         priority: 2,
         action: { type: "block" },
         condition: {
@@ -689,9 +772,9 @@ async function rebuildDnrRules(state) {
     });
   }
 
-  fullyBlockedChannelPaths.forEach((path, i) => {
+  fullyBlockedChannelPaths.forEach((path) => {
     addRules.push({
-      id: DNR_RULE_ID_BASE_CHANNEL + i,
+      id: DNR_RULE_ID_BASE_CHANNEL,
       priority: 1,
       action: { type: "redirect", redirect: { url: SAFE_LANDING_URL + sentHash("c", path.startsWith("/channel/") ? path.slice(9) : path.slice(1)) } },
       condition: {
@@ -749,15 +832,7 @@ async function rebuildDnrRules(state) {
     });
   }
 
-  try {
-    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
-  } catch (err) {
-    // Never let a DNR failure abort a blocklist write — content.js still
-    // enforces everything. Fall back to clearing rules so at least the ones
-    // that would apply aren't stale.
-    console.warn("xrntube: updateDynamicRules failed, clearing dynamic rules", err);
-    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds }).catch(() => {});
-  }
+  return addRules;
 }
 
 // ---------- scrape a channel's public page (subs + @handle + name) ----------
@@ -1236,23 +1311,50 @@ async function applyChannelInfo(map) {
 }
 
 // ---------- broadcast fresh blocklist to every open YouTube tab ----------
+// Sends every open YouTube tab what `make()` answers, made only if there is one.
+const youtubeTabs = () => chrome.tabs.query({ url: ["*://www.youtube.com/*", "*://m.youtube.com/*"] });
+async function tellTabs(make) {
+  const tabs = await youtubeTabs();
+  if (!tabs.length) return;
+  const payload = await make();
+  for (const tab of tabs) chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
+}
+
+// The list as a tab needs it: what an entry matches by and is called, and only
+// where it says something. The rest of an entry (its sub count, lookup and
+// sync times, the options page's flags) is half its size, and every tab was
+// sent it on every load and every change.
+const TAB_FIELDS = ["name", "title", "ts", "until", "handle", "ucid", "blockOlderThanDays"];
+function forTab({ channels, videos }) {
+  const slim = (entries) =>
+    Object.fromEntries(
+      Object.entries(entries).map(([id, e]) => {
+        const t = {};
+        if (!e) return [id, t];
+        for (const f of TAB_FIELDS) if (e[f]) t[f] = e[f];
+        if (e.mode === CHANNEL_MODE.EXCEPT_WHITELIST) t.mode = e.mode;
+        if (e.whitelist && Object.keys(e.whitelist).length) t.whitelist = e.whitelist;
+        return [id, t];
+      })
+    );
+  return { channels: slim(channels), videos: slim(videos) };
+}
+
 // `fromSync` is set when the write came from the sync merge itself — skip
 // re-notifying server-sync.js in that case, or every pull would schedule another
 // push (harmless, since the next cycle finds nothing to do, but wasteful).
 async function broadcastUpdate(state, { fromSync = false } = {}) {
-  const payload = {
+  await tellTabs(async () => ({
     type: MSG.BLOCKLIST_UPDATED,
-    channels: state.channels,
-    videos: state.videos,
+    ...forTab(state),
     allowlist: (await getAllowlist()).list
-  };
-  const tabs = await chrome.tabs.query({ url: ["*://www.youtube.com/*", "*://m.youtube.com/*"] });
-  for (const tab of tabs) {
-    chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
-  }
-  await rebuildDnrRules(state);
+  }));
+  await rebuildDnrRules();
   await scheduleSnoozeEnd(state).catch(() => {});
-  if (!fromSync && self.XrnTube.serverSync) self.XrnTube.serverSync.onLocalChange();
+  if (!fromSync && self.XrnTube.serverSync) {
+    self.XrnTube.serverSync.onLocalChange();
+    pollEvery(SYNC.POLL_PERIOD_MIN); // tries that push again soon if it fails
+  }
 }
 
 // ---------- looking channels up, gently ----------
@@ -1456,6 +1558,10 @@ const WEB_ID_RE = {
   [MSG.BLOCK_PLAYLIST]: PLAYLIST_ID_RE,
   [MSG.UNBLOCK_PLAYLIST]: PLAYLIST_ID_RE
 };
+// The name or title that comes with it is kept, synced and drawn on every
+// device: text, and no longer than a title can be. Never half an emoji where it
+// is cut: an older sync server can't store one.
+const labelOf = (v) => (typeof v === "string" ? v.slice(0, 300).replace(/[\uD800-\uDBFF]$/, "") : "");
 const webIdOk = (msg) =>
   msg.type === MSG.EMBED_BLOCKED
     ? typeof msg.videoId === "string" && DNR_VIDEO_ID_RE.test(msg.videoId)
@@ -1477,8 +1583,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       switch (msg.type) {
         case MSG.GET_BLOCKLIST: {
-          const state = await loadAll();
-          sendResponse({ channels: state.channels, videos: state.videos, allowlist: (await getAllowlist()).list });
+          await ensureMigrated();
+          // One read, and the answer goes out right after it: a change later
+          // than this reaches the tab after it too.
+          const r = await chrome.storage.local.get([BLOCKLIST_KEY, ALLOWLIST_KEY, KEYWORDS_KEY]);
+          const bl = { channels: {}, videos: {}, ...r[BLOCKLIST_KEY] };
+          sendResponse({
+            ...(fromExtensionPage(sender) ? { channels: bl.channels, videos: bl.videos } : forTab(bl)),
+            allowlist: (r[ALLOWLIST_KEY] && r[ALLOWLIST_KEY].list) || {},
+            keywords: r[KEYWORDS_KEY] || null
+          });
+          // A YouTube page has opened: the list may be half an hour old by now
+          // (see pollAlarm()). Not for the options page, which asks again after
+          // every write to storage, a failed round's included.
+          if (!fromExtensionPage(sender)) {
+            pollEvery(SYNC.POLL_PERIOD_MIN);
+            self.XrnTube.serverSync.onPoll();
+          }
           break;
         }
         case MSG.ALLOW_CHANNEL:
@@ -1492,7 +1613,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const mode = msg.mode === CHANNEL_MODE.EXCEPT_WHITELIST ? CHANNEL_MODE.EXCEPT_WHITELIST : CHANNEL_MODE.FULL;
           const days = snoozeDays(msg.days);
           const until = days ? syncedNow() + days * DAY_MS : 0;
-          let state = await addEntry("channel", msg.id, msg.name, { mode, whitelist: {}, ...(until ? { until } : {}) });
+          let state = await addEntry("channel", msg.id, labelOf(msg.name), { mode, whitelist: {}, ...(until ? { until } : {}) });
           // Already blocked: a snooze moves to its new end, or ends with a
           // block for good; a block for good stays one.
           if (state.result === false) state = await resnooze(msg.id, until);
@@ -1589,7 +1710,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           break;
         }
         case MSG.BLOCK_VIDEO: {
-          const state = await addEntry("video", msg.id, msg.title);
+          const state = await addEntry("video", msg.id, labelOf(msg.title));
           await broadcastUpdate(state);
           sendResponse({ ok: true });
           break;
@@ -1597,7 +1718,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         case MSG.BLOCK_PLAYLIST: {
           // In the `videos` map under its own id (see PLAYLIST_ID_RE): it
           // syncs, undoes and restores as a video does.
-          const state = await addEntry("video", msg.id, typeof msg.title === "string" ? msg.title.slice(0, 300) : "");
+          const state = await addEntry("video", msg.id, labelOf(msg.title));
           await broadcastUpdate(state);
           sendResponse({ ok: true });
           break;
@@ -1911,16 +2032,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // since from a device still on an older version.
 chrome.runtime.onStartup.addListener(async () => {
   if (await repairCutHandles().catch(() => false)) self.XrnTube.serverSync.onLocalChange();
-  const state = await loadAll();
-  await rebuildDnrRules(state);
+  await rebuildDnrRules();
   self.XrnTube.serverSync.onPoll();
   checkForUpdate();
   endSnoozes().catch(() => {});
 });
 chrome.runtime.onInstalled.addListener(async () => {
   if (await repairCutHandles().catch(() => false)) self.XrnTube.serverSync.onLocalChange();
-  const state = await loadAll();
-  await rebuildDnrRules(state);
+  await rebuildDnrRules();
   setUpContextMenus();
   endSnoozes().catch(() => {});
 });
@@ -2038,11 +2157,25 @@ self.XrnTube.serverSync.init(syncHost);
 // sleeps, and this is its backstop. The alarm is created only when missing
 // (or set to another period): creating it again restarts its period, and the
 // worker wakes for every page load.
-chrome.alarms.get(SYNC.POLL_ALARM).then((a) => {
-  if (!a || a.periodInMinutes !== SYNC.POLL_PERIOD_MIN) chrome.alarms.create(SYNC.POLL_ALARM, { periodInMinutes: SYNC.POLL_PERIOD_MIN });
-});
+async function pollEvery(minutes) {
+  const a = await chrome.alarms.get(SYNC.POLL_ALARM);
+  if (!a || (minutes && a.periodInMinutes !== minutes)) {
+    chrome.alarms.create(SYNC.POLL_ALARM, { periodInMinutes: minutes || SYNC.POLL_PERIOD_MIN });
+  }
+}
+pollEvery();
+// With no YouTube tab open nothing here uses a newer list, yet every three
+// minutes, day and night, the worker woke, read and hashed the whole list and
+// asked the server whether it had changed. So the polls then come twice an
+// hour, until a YouTube page opens or something is changed on this device;
+// one that failed is still tried again at the usual pace.
+async function pollAlarm() {
+  const failed = await self.XrnTube.serverSync.onPoll();
+  const open = (await youtubeTabs()).length > 0;
+  await pollEvery(open || failed ? SYNC.POLL_PERIOD_MIN : SYNC.IDLE_PERIOD_MIN);
+}
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === SYNC.POLL_ALARM) self.XrnTube.serverSync.onPoll();
+  if (alarm.name === SYNC.POLL_ALARM) pollAlarm();
   if (alarm.name === SWEEP_ALARM) kickSweep();
   if (alarm.name === UPDATE_ALARM) checkForUpdate();
   if (alarm.name === SNOOZE_ALARM) endSnoozes().catch(() => {});
@@ -2188,14 +2321,23 @@ loadSweep().then((s) => {
 // Settings (chrome.storage.sync), keywords and the never-block list
 // (chrome.storage.local) are written straight to storage by whichever page
 // edits them, never through broadcastUpdate(), so this is where the server
-// sync hears about them. A change the sync cycle itself wrote lands here too;
-// the cycle it schedules finds nothing to push.
+// sync hears about them, and where the open tabs do of the two lists. A change
+// the sync cycle itself wrote lands here too; the cycle it schedules finds
+// nothing to push.
 chrome.storage.onChanged.addListener(async (changes, area) => {
   const settings = area === "sync" && changes[SETTINGS_KEY];
-  if (settings || (area === "local" && (changes[KEYWORDS_KEY] || changes[ALLOWLIST_KEY]))) {
+  const lists = area === "local" && (changes[KEYWORDS_KEY] || changes[ALLOWLIST_KEY]);
+  if (settings || lists) {
     self.XrnTube.serverSync.onLocalChange();
+    pollEvery(SYNC.POLL_PERIOD_MIN);
+  }
+  if (lists) {
+    await tellTabs(async () => {
+      const r = await chrome.storage.local.get([KEYWORDS_KEY, ALLOWLIST_KEY]);
+      return { type: MSG.LISTS_UPDATED, keywords: r[KEYWORDS_KEY] || null, allowlist: (r[ALLOWLIST_KEY] && r[ALLOWLIST_KEY].list) || {} };
+    });
   }
   if (settings) {
-    await rebuildDnrRules(await loadAll());
+    await rebuildDnrRules();
   }
 });

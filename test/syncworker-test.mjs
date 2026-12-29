@@ -28,6 +28,9 @@ import vm from "vm";
 //     than a little, and doesn't wobble with each reply; and a change is
 //     never stamped before what it supersedes, so an unblock or a block made
 //     after the clock moved back still wins
+//   - with no YouTube tab open the polls come twice an hour, not every three
+//     minutes; a tab opening, a change made here or a failed round brings the
+//     usual pace back
 //   - a switch only a newer version knows rides through this one's merge:
 //     not stripped, and no push over it
 //   - pointing sync elsewhere, the server's history, deleting and importing
@@ -182,6 +185,8 @@ async function boot({ local = {}, sync = {}, servers = {}, alarms = {} } = {}) {
     return s.handle(u, init);
   };
   let onMessage = null;
+  let onAlarm = null;
+  const tabs = []; // the open YouTube tabs, as tabs.query() would list them
   const noop = { addListener() {} };
   const chrome = {
     storage: { local: stores.local, sync: stores.sync, onChanged: { addListener: (fn) => onChanged.push(fn) } },
@@ -197,14 +202,15 @@ async function boot({ local = {}, sync = {}, servers = {}, alarms = {} } = {}) {
     },
     alarms: {
       created: [],
-      create(name) {
+      create(name, info) {
         this.created.push(name);
+        alarms[name] = { name, ...info };
       },
       clear() {},
       get: async (name) => alarms[name] || null,
-      onAlarm: noop
+      onAlarm: { addListener: (fn) => (onAlarm = fn) }
     },
-    tabs: { query: async () => [], sendMessage: async () => {} },
+    tabs: { query: async () => tabs.slice(), sendMessage: async () => {} },
     declarativeNetRequest: { getDynamicRules: async () => [], updateDynamicRules: async () => {} },
     management: { getSelf: async () => ({ installType: "normal" }) }
   };
@@ -222,6 +228,8 @@ async function boot({ local = {}, sync = {}, servers = {}, alarms = {} } = {}) {
     addEventListener() {}
   });
   ctx.self = ctx;
+  const clock = (ctx.testClock = { off: 0 }); // ms this device's clock is moved on by
+  vm.runInContext("{ const now = Date.now.bind(Date); Date.now = () => now() + testClock.off; }", ctx);
   for (const [name, src] of SOURCES) vm.runInContext(src, ctx, { filename: name });
   // As the browser fills in `sender`: the options page, or a YouTube tab's content script.
   const OPTIONS_PAGE = { id: "xrntube-test", url: "chrome-extension://xrntube-test/options/options.html" };
@@ -237,7 +245,12 @@ async function boot({ local = {}, sync = {}, servers = {}, alarms = {} } = {}) {
     gates.set(key, { arrived: g.arrived, wait });
     return { arrived, release: g.release };
   };
-  return { chrome, send, sendFromTab, X: ctx.XrnTube, local: stores.local.data, sync: stores.sync.data, requests, refused, hold };
+  const ring = async (name) => {
+    onAlarm({ name });
+    await ctx.XrnTube.serverSync.onPoll(); // the round it started, if any, is over
+    await new Promise((r) => setTimeout(r, 20));
+  };
+  return { chrome, send, sendFromTab, tabs, ring, alarms, clock, X: ctx.XrnTube, local: stores.local.data, sync: stores.sync.data, requests, refused, hold };
 }
 
 // Connected and agreed with the server at version 6 on `base`; set straight
@@ -560,6 +573,60 @@ const kwRecords = (list) => ({ channels: {}, videos: {}, tombstones: {}, keyword
     : fail("poll alarm: " + JSON.stringify({ kept: kept.chrome.alarms.created, made: made.chrome.alarms.created }));
 }
 
+// ---- 2e. how often it polls ----
+// Every three minutes, day and night, the worker woke, read and hashed the
+// whole list and asked the server, with no YouTube tab open to use it: 480
+// rounds a day.
+{
+  const POLL = "bt-sync-poll";
+  const srv = server({ version: 6, doc: kwRecords(["a"]) });
+  const d = await boot({ servers: { [ORIGIN]: srv } });
+  await d.send({ type: "SET_SYNC_CONFIG", conn: { url: URL_, user: "me", password: "pw" } });
+  // Lets the alarm ring as often as it is set to for so many minutes; answers
+  // how many times the server was asked.
+  const pass = async (minutes) => {
+    const from = d.requests.length;
+    for (let left = minutes; left > 0; ) {
+      const period = d.alarms[POLL].periodInMinutes;
+      d.clock.off += period * 60e3;
+      left -= period;
+      await d.ring(POLL);
+    }
+    return d.requests.length - from;
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 50));
+  d.tabs.push({ id: 7 });
+  const withTab = await pass(60);
+  d.tabs.length = 0;
+  const day = await pass(24 * 60);
+  const idle = d.alarms[POLL].periodInMinutes;
+  withTab === 20 && day <= 50 && idle === 30
+    ? ok(`with a YouTube tab open it asks the server 20 times an hour; with none, ${day} times a day`)
+    : fail("polls: " + JSON.stringify({ withTab, day, idle }));
+
+  d.clock.off += 10 * 60e3;
+  let from = d.requests.length;
+  await d.sendFromTab({ type: "GET_BLOCKLIST" });
+  await d.X.serverSync.onPoll(); // the round that started, if one did, is over
+  const opened = { asked: d.requests.length - from, every: d.alarms[POLL].periodInMinutes };
+  await pass(3);
+  await d.send({ type: "GET_BLOCKLIST" }); // the options page reading the list again
+  await settle();
+  const options = d.alarms[POLL].periodInMinutes;
+  await d.send({ type: "BLOCK_CHANNEL", id: "@another", name: "Another" });
+  await settle();
+  const changed = d.alarms[POLL].periodInMinutes;
+  srv.status = 500;
+  await pass(3);
+  const failing = d.alarms[POLL].periodInMinutes;
+  srv.status = null;
+  await pass(3);
+  const mended = d.alarms[POLL].periodInMinutes;
+  opened.asked === 1 && opened.every === 3 && options === 30 && changed === 3 && failing === 3 && mended === 30
+    ? ok("a YouTube page opening pulls at once and sets the pace back to 3 minutes, as does a change made here; a failed round is tried again in 3")
+    : fail("back to the usual pace: " + JSON.stringify({ opened, options, changed, failing, mended }));
+}
+
 // ---- 3. reconnecting ----
 // Agreed on keywords a and b at version 6; another device has since deleted
 // b. Then the password changes: rounds get 401 until it's typed again.
@@ -877,6 +944,17 @@ const timersAsk = async (d, srv, edit = (c) => c) => {
   d.local.bt_blocklist.channels["UC" + "a".repeat(22)] && d.local.bt_blocklist.videos.abcdefghijk && d.local.bt_blocklist.channels["@caf%C3%A9"]
     ? ok("from a tab, a block or an unblock naming no channel or video id of a tile's shape is refused and stores nothing; a UC id, an @handle and an 11-character video id still go through")
     : fail("ids from a tab: " + JSON.stringify({ odd, unchanged, fetched, good, channels: Object.keys(d.local.bt_blocklist.channels) }));
+
+  // So was the name or title beside it, of any kind and any length.
+  await d.sendFromTab({ type: "BLOCK_CHANNEL", id: "@longname", name: "n".repeat(100000) });
+  await d.sendFromTab({ type: "BLOCK_CHANNEL", id: "@oddname", name: { not: "text" } });
+  await d.sendFromTab({ type: "BLOCK_VIDEO", id: "longtitle01", title: "t".repeat(299) + "\u{1F600} and on" });
+  await d.sendFromTab({ type: "BLOCK_PLAYLIST", id: "PL" + "a".repeat(32), title: "p".repeat(299) + "\u{1F600} and on" });
+  const { channels: c, videos: v } = d.local.bt_blocklist;
+  const names = [c["@longname"].name, c["@oddname"].name, v.longtitle01.title, v["PL" + "a".repeat(32)].title];
+  JSON.stringify(names) === JSON.stringify(["n".repeat(300), "", "t".repeat(299), "p".repeat(299)])
+    ? ok("…and the name or title beside it is kept as text of 300 characters at most, with no half emoji where it was cut")
+    : fail("names from a tab: " + JSON.stringify(names.map((n) => (typeof n === "string" ? [n.length, n.slice(-3)] : n))));
 }
 
 // ---- 7b. two numbers, one answer ----

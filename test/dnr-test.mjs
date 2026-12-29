@@ -19,6 +19,10 @@ import { chromium } from "playwright";
 //     character, a channel key with a letter outside ASCII: the sync server's
 //     document is checked by nobody) gets no rule, and every other keeps its
 //     own; Chrome refused the whole set over it, and every rule was cleared
+//   - changes that land together all get their rules: each one's write picked
+//     rule ids the other had just taken, and every rule was cleared
+//   - only what changed is written: one more block adds one rule, and a
+//     change no rule depends on writes none
 //
 // Needs the extension but not the network.
 
@@ -110,6 +114,45 @@ try {
       : fail(`with ${what} stored, no longer redirected: ${lost.join(", ")}`);
     await p.evaluate((d) => chrome.runtime.sendMessage({ type: "DELETE_DATA", ...d }), drop);
   }
+
+  // Counts what the worker hands to the browser from here on.
+  await sw.evaluate(() => {
+    const dnr = chrome.declarativeNetRequest;
+    const real = dnr.updateDynamicRules.bind(dnr);
+    self.writes = [];
+    dnr.updateDynamicRules = (o) => {
+      self.writes.push({ added: (o.addRules || []).length, removed: (o.removeRuleIds || []).length });
+      return real(o);
+    };
+  });
+  const written = () => sw.evaluate(() => self.writes.splice(0));
+
+  // Several at once, as a few quick blocks and a sync round are.
+  const together = Array.from({ length: 6 }, (_, i) => "@together" + i);
+  await p.evaluate(
+    (keys) => Promise.all(keys.map((k) => chrome.runtime.sendMessage({ type: "IMPORT_BLOCKLIST", channels: { [k]: { name: k } }, videos: {} }))),
+    together
+  );
+  const after = await sweep([...stillBlocked, ...together.map((k) => "https://www.youtube.com/" + k)]);
+  const gone = Object.keys(after).filter((u) => !after[u]);
+  !gone.length
+    ? ok(`${together.length} changes at once all get their rule, and every earlier one keeps its own`)
+    : fail("changes made together, no longer redirected: " + gone.join(", "));
+
+  await written();
+  await add({ channels: { "@onemore": { name: "One more" } } });
+  const one = await written();
+  await p.evaluate(() => chrome.runtime.sendMessage({ type: "SET_ENTRY_HIDDEN", kind: "channel", id: "@onemore", hidden: true }));
+  const none = await written();
+  one.length === 1 && one[0].added === 1 && one[0].removed === 0 && none.length === 0 && (await redirected("https://www.youtube.com/@onemore"))
+    ? ok("one more block writes one rule, and hiding its row on the options page writes none")
+    : fail("rules written: " + JSON.stringify({ one, none }));
+  await p.evaluate(() => chrome.runtime.sendMessage({ type: "UNBLOCK_CHANNEL", id: "@foo" }));
+  const undone = await written();
+  const now = await sweep(["https://www.youtube.com/@foo", `https://www.youtube.com/channel/${UC}`, "https://www.youtube.com/@onemore"]);
+  undone.length === 1 && undone[0].added === 0 && undone[0].removed === 1 && !now["https://www.youtube.com/@foo"] && Object.values(now).filter(Boolean).length === 2
+    ? ok("an unblock takes out that one rule")
+    : fail("after an unblock: " + JSON.stringify({ undone, now }));
 } catch (e) {
   fail(e.stack || String(e));
 } finally {

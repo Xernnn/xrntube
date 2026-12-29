@@ -1165,6 +1165,15 @@ class Handler(BaseHTTPRequestHandler):
             # Parsed, but past what json.dump can write back: it raised RecursionError after the
             # copy before was kept, and the device got no answer. Refused before anything is written.
             return self.send(400, f"body nested deeper than {MAX_DEPTH} levels")
+        # Half of an emoji (a title cut in its middle) is a string to a browser, which sends it as
+        # "\ud83d", and to json.loads, but UTF-8 has no bytes for it: writing the state raised, so
+        # that device got no answer, and none to any later round, with the title still in its list.
+        # Stored as U+FFFD, which its next merge takes over its own copy.
+        text = json.dumps(data, ensure_ascii=False)
+        try:
+            text.encode()
+        except UnicodeEncodeError:
+            data = json.loads(text.encode("utf-16", "surrogatepass").decode("utf-16", "replace"))
         want = (self.headers.get("If-Match") or "").strip()
         if not want:
             return self.send(428, "If-Match required")

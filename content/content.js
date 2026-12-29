@@ -1,5 +1,5 @@
 (() => {
-  const { MSG, CHANNEL_MODE, DEFAULT_SETTINGS, SETTINGS_KEY, KEYWORDS_KEY, ALLOWLIST_KEY, resolveSettings } = self.XrnTube;
+  const { MSG, CHANNEL_MODE, DEFAULT_SETTINGS, SETTINGS_KEY, resolveSettings } = self.XrnTube;
   // The verdict itself lives in shared/block-logic.js, because the MAIN-world
   // page hook has to reach the same one. Nothing below may re-implement any of
   // these — see that file's header.
@@ -125,8 +125,8 @@
   // as before; the real values arrive async from chrome.storage.sync just after
   // document_start (see the loader near the bottom).
   let settings = { ...DEFAULT_SETTINGS };
-  // Whether the switches and keywords have been read. Until then `settings` is
-  // the defaults, and nothing may be removed on them: remove() can't be undone.
+  // Whether the switches have been read. Until then `settings` is the
+  // defaults, and nothing may be removed on them: remove() can't be undone.
   let settingsLoaded = false;
   // Every removable thing has its own switch (see SETTING_GROUPS). These are
   // the groups a scrub covers: the scrub bails early only when *nothing* in
@@ -752,6 +752,7 @@
   // `yt-lockup-view-model` is only ever processed on its own when nothing
   // above already claims one of its ancestors (see queryTiles() below).
   const LOCKUP_SELECTOR = "yt-lockup-view-model";
+  const TILE_SEL = RENDERER_SELECTOR + "," + LOCKUP_SELECTOR;
 
   // Playlist / mix cards (their own tags, plus a lockup that carries a
   // real playlist link — PL… user playlists, UU… uploads, OL… official,
@@ -837,6 +838,13 @@
     return tiles;
   }
 
+  // The tile `node` is in, the outermost where one tile holds another.
+  function outermostTile(node, sel) {
+    let tile = null;
+    for (let t = node.closest(sel); t; t = t.parentElement && t.parentElement.closest(sel)) tile = t;
+    return tile;
+  }
+
   function cssStringEscape(s) {
     return String(s).replace(/["\\]/g, "\\$&");
   }
@@ -887,7 +895,10 @@
 
   function updateInstantHideBlocklistCSS(channels, videos) {
     // FULL-blocked channels + individually-blocked videos: hide the tile
-    // outright, same rule for all of them.
+    // outright, same rule for all of them. Each is the part of a selector a
+    // link is matched by, and all go into one `:has(a:is(…))`: as a thousand
+    // `a[…]` side by side in the `:has()`, the browser looked through every
+    // tile a thousand times, 2.5 times the work.
     const inner = [];
     // EXCEPT_WHITELIST channels each need their own rule, since each has a
     // different whitelist — "hide any tile that (a) links to this channel,
@@ -917,13 +928,13 @@
       // no handle yet. `i` so /@MKBHD matches a stored @mkbhd.
       const links = [];
       if (entry && entry.handle) {
-        links.push(`a[href="${cssStringEscape("/" + entry.handle)}" i]`);
+        links.push(`[href="${cssStringEscape("/" + entry.handle)}" i]`);
       }
       if (entry && entry.ucid) {
-        links.push(`a[href="${cssStringEscape("/channel/" + entry.ucid)}"]`);
+        links.push(`[href="${cssStringEscape("/channel/" + entry.ucid)}"]`);
       }
-      links.push(`a[href="${cssStringEscape(key.startsWith("@") ? "/" + key : "/channel/" + key)}"${key.startsWith("@") ? " i" : ""}]`);
-      const channelLink = links.join(",");
+      links.push(`[href="${cssStringEscape(key.startsWith("@") ? "/" + key : "/channel/" + key)}"${key.startsWith("@") ? " i" : ""}]`);
+      const channelLink = `a:is(${links.join(",")})`;
       if (entry && entry.mode === CHANNEL_MODE.EXCEPT_WHITELIST) {
         // Playlists + community posts by a soft-blocked channel go regardless
         // of the age rule (a playlist has no single date). FULL channels get
@@ -948,7 +959,7 @@
           `:is(${RENDERER_SELECTOR},${LOCKUP_SELECTOR}):not(${CHANNEL_CARD_TAGS}):has(${channelLink}):has(a[href*="v="],a[href*="/shorts/"])${notClause}`
         );
       } else {
-        inner.push(channelLink);
+        inner.push(...links);
       }
     }
     const lists = [];
@@ -956,8 +967,8 @@
       const esc = cssStringEscape(id);
       // A playlist or Mix blocked by its id: a tile linking that list, but
       // not a row of it (see tileListId()).
-      if (PLAYLIST_ID_RE.test(id)) lists.push(`a[href*="list=${esc}&"]`, `a[href$="list=${esc}"]`);
-      else inner.push(`a[href*="v=${esc}"]`, `a[href*="/shorts/${esc}"]`);
+      if (PLAYLIST_ID_RE.test(id)) lists.push(`[href*="list=${esc}&"]`, `[href$="list=${esc}"]`);
+      else inner.push(`[href*="v=${esc}"]`, `[href*="/shorts/${esc}"]`);
     }
 
     const rules = [];
@@ -965,12 +976,12 @@
       // POST_SELECTOR in the :is() so a FULL-blocked channel's community
       // posts are hidden by the same rule (a post carries the author link).
       rules.push(
-        `:is(${RENDERER_SELECTOR},${LOCKUP_SELECTOR},${POST_SELECTOR}):has(${inner.join(",")}) { display: none !important; }`
+        `:is(${RENDERER_SELECTOR},${LOCKUP_SELECTOR},${POST_SELECTOR}):has(a:is(${inner.join(",")})) { display: none !important; }`
       );
     }
     exceptRules.forEach((sel) => rules.push(`${sel} { display: none !important; }`));
     if (lists.length) {
-      rules.push(`:is(${RENDERER_SELECTOR},${LOCKUP_SELECTOR}):not(${PLAYLIST_ROW_TAGS}):has(${lists.join(",")}) { display: none !important; }`);
+      rules.push(`:is(${RENDERER_SELECTOR},${LOCKUP_SELECTOR}):not(${PLAYLIST_ROW_TAGS}):has(a:is(${lists.join(",")})) { display: none !important; }`);
     }
 
     lastAppliedChannels = channels;
@@ -1137,14 +1148,15 @@
     });
     // Shorts occasionally surface as a plain-looking video tile (e.g. mixed
     // into search results) instead of one of the tags above — catch those
-    // by their link.
-    root.querySelectorAll(RENDERER_SELECTOR).forEach((el) => {
-      if (el.isConnected && el.querySelector('a[href*="/shorts/"]')) {
-        const shelf = findShelfAncestor(el);
-        noteSwitchHidden(1, "Shorts");
-        el.remove();
-        if (shelf) scheduleShelfPrune(shelf);
-      }
+    // by their link. From the link up: asking every tile on the page for one
+    // cost more the longer the feed got, several times a second.
+    root.querySelectorAll('a[href*="/shorts/"]').forEach((a) => {
+      const el = a.isConnected && outermostTile(a, RENDERER_SELECTOR);
+      if (!el) return;
+      const shelf = findShelfAncestor(el);
+      noteSwitchHidden(1, "Shorts");
+      el.remove();
+      if (shelf) scheduleShelfPrune(shelf);
     });
   }
 
@@ -1214,12 +1226,13 @@
         item.remove();
       });
     });
+    const labels = activeNavLabels();
     root
       .querySelectorAll(
         "ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer, ytd-guide-section-renderer, ytm-pivot-bar-item-renderer, ytm-guide-entry-renderer"
       )
       .forEach((el) => {
-        if (activeNavLabels().has(navLabelOf(el).toLowerCase())) el.remove();
+        if (labels.has(navLabelOf(el).toLowerCase())) el.remove();
       });
     // The little-print link list + copyright line at the bottom of the guide.
     // Scoped to ytd-guide-renderer and gated on its distinctive text so this
@@ -1411,10 +1424,11 @@
   function scrubVideoActions(root) {
     if (!anyOn(ACTION_KEYS)) return;
     if (!root.querySelectorAll) return;
+    const labels = activeActionLabels();
     root.querySelectorAll("ytd-watch-metadata #actions").forEach((actions) => {
       actions.querySelectorAll("[aria-label]").forEach((el) => {
         const label = (el.getAttribute("aria-label") || "").trim().toLowerCase();
-        if (!activeActionLabels().has(label) || label.includes("like")) return;
+        if (!labels.has(label) || label.includes("like")) return;
         const wrap =
           el.closest(
             "yt-button-view-model, ytd-button-renderer, ytd-download-button-renderer, ytd-toggle-button-renderer"
@@ -2406,11 +2420,11 @@
     [...new Set([...L.membersOnly, ...L.membership])].map(reEscape).join("|"),
     "i"
   );
+  const BADGE_SEL = "badge-shape, ytd-badge-supported-renderer .badge, .badge, [class*='badge' i]";
+  const isMembersBadge = (b) =>
+    b.classList.contains("badge-style-type-members-only") || membersOnlyText((b.textContent || "").trim());
   function isMembersOnlyTile(el) {
-    if (el.querySelector(".badge-style-type-members-only")) return true;
-    return Array.from(
-      el.querySelectorAll("badge-shape, ytd-badge-supported-renderer .badge, .badge, [class*='badge' i]")
-    ).some((b) => membersOnlyText((b.textContent || "").trim()));
+    return Array.from(el.querySelectorAll(BADGE_SEL)).some(isMembersBadge);
   }
 
   // Whether any channel on the tile resolves to a blocked entry with an age
@@ -2454,7 +2468,7 @@
       if (shelf) scheduleShelfPrune(shelf);
       return;
     }
-    // Not before the switches and keywords are read either: the sweep that
+    // Not before the switches are read either: the sweep that
     // follows them (see the loader) skips a tile already marked.
     if (blocklistLoaded && settingsLoaded) {
       // Don't lock in "checked" while a filter is active and the thing it
@@ -2694,13 +2708,15 @@
     if (!anyOn(MEMBERSHIP_KEYS)) return;
     if (!root.querySelectorAll) return;
     if (settings.membersOnlyTiles) {
-      queryTiles(root).forEach((el) => {
-        if (el.isConnected && isMembersOnlyTile(el)) {
-          const shelf = findShelfAncestor(el);
-          noteSwitchHidden(1, "members-only videos");
-          el.remove();
-          if (shelf) scheduleShelfPrune(shelf);
-        }
+      // From the badges up, not tile by tile: see the Shorts links above.
+      root.querySelectorAll(BADGE_SEL).forEach((b) => {
+        if (!isMembersBadge(b) || !b.isConnected) return;
+        const el = outermostTile(b, TILE_SEL);
+        if (!el) return;
+        const shelf = findShelfAncestor(el);
+        noteSwitchHidden(1, "members-only videos");
+        el.remove();
+        if (shelf) scheduleShelfPrune(shelf);
       });
       root.querySelectorAll(SHELF_SELECTOR).forEach((sh) => {
         if (!sh.isConnected) return;
@@ -3105,6 +3121,7 @@
   // continuation cut, and then lost the exhausted flag (and the tally the
   // notice needs) to the reset — the feed stopped with nothing saying so.
   function startPageView() {
+    forgetJudged();
     suppressedOnPage = 0;
     blockedOnPage = 0;
     hiddenOnPage = 0;
@@ -3466,11 +3483,29 @@
     "ytm-compact-video-renderer",
     LOCKUP_SELECTOR
   ].join(",");
+  // What such a tile held when it was last judged here. Judging it again finds
+  // nothing new until something in it changes, and on a long search page every
+  // tile was judged again on every pass. Emptied when the rules change, or the
+  // page does (a tile of the list being played is a video of it, not the list).
+  let judgedAs = new WeakMap();
+  const forgetJudged = () => {
+    judgedAs = new WeakMap();
+  };
+  function tileState(el) {
+    let s = el.getElementsByTagName("*").length + " ";
+    for (const a of el.getElementsByTagName("a")) s += a.getAttribute("href") + " ";
+    return s + el.textContent;
+  }
   function recheckHydratingTiles(root) {
     if (!root.querySelectorAll) return;
     root.querySelectorAll(REHYDRATE_RECHECK_SELECTOR).forEach((el) => {
       if (el.matches(LOCKUP_SELECTOR) && el.closest(RENDERER_SELECTOR)) return; // already covered by its wrapper
-      if (el.dataset.btChecked === "1") delete el.dataset.btChecked;
+      if (el.dataset.btChecked === "1") {
+        const state = tileState(el);
+        if (judgedAs.get(el) === state) return;
+        judgedAs.set(el, state);
+        delete el.dataset.btChecked;
+      }
       processRenderer(el);
     });
     // Video tiles processRenderer left un-checked because a title, duration
@@ -3493,8 +3528,15 @@
     requestAnimationFrame(() => {
       scheduled = false;
       const nodes = Array.from(pending);
+      // One that is gone again, or is inside another that came with it (YouTube
+      // fills a tile in once it is in the page), has nothing of its own to sweep.
+      const inside = (node) => {
+        for (let p = node.parentElement; p; p = p.parentElement) if (pending.has(p)) return true;
+        return false;
+      };
+      const outer = nodes.filter((node) => node.isConnected && !inside(node));
       pending.clear();
-      nodes.forEach(sweep);
+      outer.forEach(sweep);
     });
   }
 
@@ -3502,6 +3544,7 @@
   // keeps several ytd-reel-video-renderer elements mounted at once and just
   // flips which one carries is-active as you scroll, so a plain childList
   // observer never sees the new short arrive.
+  const CAPTIONS_SEL = ".ytp-caption-window-container";
   const observer = new MutationObserver((mutations) => {
     let activeShortChanged = false;
     for (const m of mutations) {
@@ -3511,6 +3554,9 @@
         }
         continue;
       }
+      // Captions: a new line is a new element, every second or two for as long
+      // as a video plays, and nothing in them is ever ours to take out.
+      if (m.addedNodes.length && m.target.closest && m.target.closest(CAPTIONS_SEL)) continue;
       for (const node of m.addedNodes) {
         if (node.nodeType === 1) pending.add(node);
       }
@@ -3564,6 +3610,7 @@
   // ---------- feature toggles (chrome.storage.sync: bt_settings) ----------
   function applySettings(next) {
     settings = resolveSettings(next); // expands legacy coarse keys too
+    forgetJudged();
     staticInstantHideCSS = buildStaticCSS();
     // rebuild the whole stylesheet (static + blocklist halves)
     updateInstantHideBlocklistCSS(lastAppliedChannels, lastAppliedVideos);
@@ -3572,11 +3619,12 @@
     postHookConfig();
     if (settingsLoaded) runExtras(); // a live toggle change — re-apply now
   }
-  // ---------- title-keyword filters (chrome.storage.local: bt_keywords) ----------
+  // ---------- title-keyword filters (bt_keywords, from the background) ----------
   // A video whose title matches any pattern is scrubbed. JS-scrub only — CSS
   // can't match text — so there's a one-frame window vs. the :has() layer.
   let keywordRec = null; // as stored, for naming the keyword that sent you
   function applyKeywords(rec) {
+    forgetJudged();
     keywordRec = rec || null;
     filterRec = compileFilters(rec);
     postHookConfig();
@@ -3619,49 +3667,31 @@
   }
   const matchesFilter = (info) => !!filterWhy(info);
 
-  // The switches are in synced storage, the keywords in local storage; the
-  // scrubs start once both are read. A failed read still has to start them,
-  // on the defaults.
-  {
-    const got = {};
-    let pending = 2;
-    const read = (area, key) =>
-      chrome.storage[area].get({ [key]: null }, (res) => {
-        got[key] = chrome.runtime.lastError || !res ? null : res[key];
-        if (--pending) return;
-        applyKeywords(got[KEYWORDS_KEY]);
-        applySettings(got[SETTINGS_KEY]);
-        settingsLoaded = true;
-        // Tiles that came before the switches and keywords were judged without them.
-        sweep(document.documentElement);
-        runExtras();
-        showSentLine();
-      });
-    read("sync", SETTINGS_KEY);
-    read("local", KEYWORDS_KEY);
-  }
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "sync" && changes[SETTINGS_KEY]) applySettings(changes[SETTINGS_KEY].newValue);
-    if (area !== "local") return;
-    if (changes[KEYWORDS_KEY]) {
-      applyKeywords(changes[KEYWORDS_KEY].newValue);
-      // re-scan already-checked tiles against the new patterns
-      queryTiles(document).forEach((el) => delete el.dataset.btChecked);
-      sweep(document.documentElement);
-    }
-    if (changes[ALLOWLIST_KEY]) {
-      const v = changes[ALLOWLIST_KEY].newValue;
-      // Rebuild the whole index. Patching just the allow-list half used to be
-      // the shortcut here, and a second copy of this state is exactly what
-      // shared/block-logic.js exists to prevent.
-      applyBlocklist(lastAppliedChannels, lastAppliedVideos, (v && v.list) || {});
-      queryTiles(document).forEach((el) => delete el.dataset.btChecked);
-      document.querySelectorAll(POST_SELECTOR).forEach((el) => delete el.dataset.btPost);
-      document.querySelectorAll("[data-bt-comment]").forEach((el) => delete el.dataset.btComment);
-      sweep(document.documentElement);
-      scrubComments(document.documentElement);
-    }
+  // The switches are in synced storage, which a tab reads itself; the scrubs
+  // start once they are here. A failed read still has to start them, on the
+  // defaults. The keywords come with the blocklist (loadBlocklist()).
+  chrome.storage.sync.get({ [SETTINGS_KEY]: null }, (res) => {
+    applySettings(chrome.runtime.lastError || !res ? null : res[SETTINGS_KEY]);
+    settingsLoaded = true;
+    // Tiles that came before the switches were judged without them.
+    sweep(document.documentElement);
+    runExtras();
+    showSentLine();
   });
+  // Synced storage's own event, not chrome.storage.onChanged: with that one
+  // the browser hands this tab the whole blocklist, twice over, on every write.
+  chrome.storage.sync.onChanged.addListener((changes) => {
+    if (changes[SETTINGS_KEY]) applySettings(changes[SETTINGS_KEY].newValue);
+  });
+
+  // Every tile, post and comment judged again, against rules that changed.
+  function rejudge() {
+    queryTiles(document).forEach((el) => delete el.dataset.btChecked);
+    document.querySelectorAll(POST_SELECTOR).forEach((el) => delete el.dataset.btPost);
+    document.querySelectorAll("[data-bt-comment]").forEach((el) => delete el.dataset.btComment);
+    sweep(document.documentElement);
+    scrubComments(document.documentElement);
+  }
 
   // ---------- load blocklist from background, stay live-updated ----------
   // Channels the user has put on the allow-list are a hard "never hide
@@ -3673,6 +3703,7 @@
   let lastAllowlist = {};
 
   function applyBlocklist(channels, videos, allowlist) {
+    forgetJudged();
     blockIndex = buildBlockIndex({
       channels,
       videos,
@@ -3708,6 +3739,7 @@
         if (attempt < 6) setTimeout(() => loadBlocklist(attempt + 1), 250 * 2 ** attempt);
         return;
       }
+      applyKeywords(res.keywords);
       applyBlocklist(res.channels, res.videos, res.allowlist);
       blocklistLoaded = true;
       showSentLine();
@@ -4242,18 +4274,18 @@
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === MSG.BLOCKLIST_UPDATED) {
       applyBlocklist(msg.channels, msg.videos, msg.allowlist);
-      // a newly-blocked id might match tiles already marked "checked"; force a recheck
-      queryTiles(document).forEach((el) => {
-        delete el.dataset.btChecked;
-      });
-      document.querySelectorAll(POST_SELECTOR).forEach((el) => delete el.dataset.btPost);
-      document.querySelectorAll("[data-bt-comment]").forEach((el) => delete el.dataset.btComment);
-      sweep(document.documentElement);
-      scrubComments(document.documentElement);
+      // a newly-blocked id might match tiles already marked "checked"
+      rejudge();
       scrubOwnChannelPage(document.documentElement);
       // Blocking a channel while you're sitting on its video should take you
       // off that page, not just scrub the tiles around it.
       checkCurrentPageAndRedirect();
+    } else if (msg.type === MSG.LISTS_UPDATED) {
+      applyKeywords(msg.keywords);
+      // The whole index anew: patching just the allow-list half would be a
+      // second copy of the state shared/block-logic.js exists to keep once.
+      applyBlocklist(lastAppliedChannels, lastAppliedVideos, msg.allowlist);
+      rejudge();
     } else if (msg.type === MSG.GET_PAGE_TARGET) {
       sendResponse(getCurrentPageTarget());
     } else if (msg.type === MSG.GET_PAGE_HEALTH) {

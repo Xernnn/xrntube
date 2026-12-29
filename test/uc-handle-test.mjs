@@ -53,7 +53,7 @@ await after.waitForTimeout(8000);
 const nAfter = await countMkbhdTiles(after);
 const styleHasHandle = await after.evaluate(() => {
   const s = document.getElementById("bt-instant-hide");
-  return !!s && /a\[href="\/@mkbhd"/i.test(s.textContent);
+  return !!s && /\[href="\/@mkbhd"/i.test(s.textContent);
 });
 await after.close();
 styleHasHandle ? ok("instant-hide CSS now includes an /@mkbhd selector") : fail("CSS still has no handle selector");

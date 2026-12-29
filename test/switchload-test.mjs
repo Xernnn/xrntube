@@ -1,17 +1,19 @@
 import { readFileSync } from "fs";
 import { chromium } from "playwright";
 
-// A tile can be on the page before the switches and keywords have been read
-// from storage, and content.js must not judge it on the defaults: a removed
-// tile can't come back, and a tile marked checked is never looked at again.
+// A tile can be on the page before the switches have been read from storage,
+// and content.js must not judge it on the defaults: a removed tile can't come
+// back, and a tile marked checked is never looked at again.
 //
 // The real storage answers in a few milliseconds, and late only on a busy
 // machine, so here content.js runs as a page script with a stand-in for
-// chrome.*: the blocklist answers at once, and storage when the test says.
+// chrome.*: the blocklist (with the keywords) answers at once, and storage
+// when the test says. Only synced storage is there: local storage is closed
+// to a tab, and reading it would be an error.
 //
 //   - Mixes and Members-only videos switched off: their tiles stay
 //   - left on: they go, once the switches are read
-//   - a keyword takes a tile that was there before the keywords were read
+//   - a keyword takes a tile that was there before the switches were read
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const scripts = ["shared/constants.js", "shared/block-logic.js", "content/content.js"].map(read);
@@ -32,19 +34,20 @@ const page = `<!doctype html><html><head>${scripts.map((_, i) => `<script src="/
 </div></ytd-app></body></html>`;
 
 // Runs in the page, before content.js.
-const stub = () => {
+const stub = (keywords) => {
   const waiting = [];
-  window.answerStorage = (stored) => waiting.splice(0).forEach(({ area, query, done }) => {
+  window.answerStorage = (stored) => waiting.splice(0).forEach(({ query, done }) => {
     const out = {};
-    for (const [k, v] of Object.entries(query || {})) out[k] = stored[area]?.[k] ?? v;
+    for (const [k, v] of Object.entries(query || {})) out[k] = stored[k] ?? v;
     done(out);
   });
-  const area = (name) => ({
-    get: (query, done) => waiting.push({ area: name, query: typeof query === "string" ? { [query]: undefined } : query, done: done || (() => {}) }),
-    set: (_, done) => done && done(),
-    remove: (_, done) => done && done()
-  });
   const event = { addListener() {}, removeListener() {} };
+  const sync = {
+    get: (query, done) => waiting.push({ query: typeof query === "string" ? { [query]: undefined } : query, done: done || (() => {}) }),
+    set: (_, done) => done && done(),
+    remove: (_, done) => done && done(),
+    onChanged: event
+  };
   Object.defineProperty(window, "chrome", {
     configurable: true,
     value: {
@@ -53,16 +56,16 @@ const stub = () => {
         lastError: undefined,
         getURL: (p) => p,
         onMessage: event,
-        sendMessage: (msg, done) => done && setTimeout(() => done({ channels: {}, videos: {}, allowlist: {} }), 0)
+        sendMessage: (msg, done) => done && setTimeout(() => done({ channels: {}, videos: {}, allowlist: {}, keywords }), 0)
       },
-      storage: { sync: area("sync"), local: area("local"), onChanged: event }
+      storage: { sync }
     }
   });
 };
 
 const browser = await chromium.launch();
 try {
-  async function load(stored) {
+  async function load(stored, keywords = null) {
     const ctx = await browser.newContext();
     const p = await ctx.newPage();
     const errors = [];
@@ -74,7 +77,7 @@ try {
         ? r.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: page })
         : r.fulfill({ status: 404, body: "" });
     });
-    await p.addInitScript(stub);
+    await p.addInitScript(stub, keywords);
     await p.goto("https://www.youtube.com/results?search_query=x");
     await p.waitForTimeout(700); // the blocklist has come, and the tiles have had their first look
     await p.evaluate((s) => window.answerStorage(s), stored);
@@ -96,16 +99,13 @@ try {
       : fail(`${what}: ${JSON.stringify(there)} ${errors.join("; ")}`);
 
   want("Mixes and Members-only videos switched off: tiles there before the switches were read stay",
-    await load({ sync: { bt_settings: { hideMixes: false, membersOnlyTiles: false } } }),
+    await load({ bt_settings: { hideMixes: false, membersOnlyTiles: false } }),
     { mix: true, radio: true, members: true, word: true, plain: true });
   want("left on, they go",
     await load({}),
     { mix: false, radio: false, members: false, word: true, plain: true });
-  want("a keyword takes a tile that was there before the keywords were read",
-    await load({
-      sync: { bt_settings: { hideMixes: false, membersOnlyTiles: false } },
-      local: { bt_keywords: { list: [{ p: "spoiler" }] } }
-    }),
+  want("a keyword takes a tile that was there before the switches were read",
+    await load({ bt_settings: { hideMixes: false, membersOnlyTiles: false } }, { list: [{ p: "spoiler" }] }),
     { mix: true, radio: true, members: true, word: false, plain: true });
 } catch (e) {
   fail(e.stack || String(e));

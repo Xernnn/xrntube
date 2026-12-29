@@ -50,7 +50,7 @@ await p.waitForTimeout(8000);
 const afterAllow = await countMkbhd(p);
 const cssHasHandle = await p.evaluate(() => {
   const s = document.getElementById("bt-instant-hide");
-  return !!s && /a\[href="\/@mkbhd"/i.test(s.textContent);
+  return !!s && /\[href="\/@mkbhd"/i.test(s.textContent);
 });
 await p.close();
 afterAllow > 0

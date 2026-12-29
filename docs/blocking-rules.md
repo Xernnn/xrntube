@@ -156,8 +156,8 @@ subsHideWatched, subsHideUpcoming }` (the comment limit below, the last three
 in the next section). A video is scrubbed if
 its title matches any pattern **or** (when either bound is > 0) its duration
 badge is shorter than `durMinSec` / longer than `durMaxSec`. `content.js`
-compiles the patterns in `applyKeywords()` (loaded alongside `bt_settings`,
-live via `chrome.storage.onChanged`) into `keywordMatchers`; `blockReason()`
+compiles the patterns in `applyKeywords()` (they come with `GET_BLOCKLIST`,
+live by `LISTS_UPDATED`) into `keywordMatchers`; `blockReason()`
 (it returns a *string* rather than a boolean so the debug log and the real
 decision can't drift) and the nav guard's
 `matchesFilter()` check both. `anyFilter()` gates the work: `extractInfo()`
@@ -272,8 +272,8 @@ write the browser refuses still fails loudly: `saveLists()` answers with an
 error, which the options page shows (a bulk "Never block" used to report
 success and keep nothing), and a sync round whose merge isn't stored fails
 before it sends anything. It's carried in the `GET_BLOCKLIST` /
-`BLOCKLIST_UPDATED` payload and also read live by `content.js` via
-`chrome.storage.onChanged`. `content.js` builds `allowSet` and short-circuits
+`BLOCKLIST_UPDATED` payload, and `LISTS_UPDATED` tells the open tabs of a
+change to it alone. `content.js` builds `allowSet` and short-circuits
 in `blockedEntryFor()` (returns `undefined` for an allow-listed key — covers
 the nav guards and `scrubOwnChannelPage`), at the top of `blockReason()`
 (covers keyword/duration), in `checkCurrentPageAndRedirect()`, and skips the
