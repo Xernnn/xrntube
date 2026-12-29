@@ -1,4 +1,4 @@
-import { spawn, execFileSync } from "child_process";
+import { spawn, spawnSync, execFileSync } from "child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -27,8 +27,14 @@ import { chromium } from "playwright";
 //   - wrong passwords sent all at once still get only ten guesses an address
 //   - a right login clears only its own name's mistakes, a device syncing
 //     clears none, and two right logins being checked at once both get in
-//   - a locked-out address is answered at once; only eight wrong logins are
-//     held their 2 s at a time
+//   - a login in a lockout is held as a wrong one is; only eight are held
+//     their 2 s at a time
+//   - a lockout refuses no device already signed in there: its token, or a
+//     password that was right from the same address. Any other login is
+//     answered alike, right or wrong
+//   - the same wrong login sent again and again counts once
+//   - the login block is the one every xrn server shares, unedited, and takes
+//     the logins of the server from before it
 //   - the address counted is the proxy's own hop, and an IPv6 line is its /64
 //   - a write sent from another site's page is refused; the extension's go on
 //   - CORS headers go to an extension's origin only: a web page's preflight
@@ -679,13 +685,16 @@ try {
         "-B",
         "-c",
         [
-          "import base64, importlib.util as u, sys",
+          "import base64, bcrypt, email.message, importlib.util as u, sys, types",
           "s = u.spec_from_file_location('s', sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)",
-          "m.args = type('A', (), {'users': sys.argv[2]})()",
-          "n = [0]; real = m.bcrypt.checkpw",
+          "m.FAIL_DELAY_S = 0",
+          "n = [0]; real = bcrypt.checkpw",
           "def counted(*a):\n    n[0] += 1\n    return real(*a)",
-          "m.bcrypt.checkpw = counted",
-          "assert m.check_login('Basic ' + base64.b64encode(sys.argv[3].encode()).decode()) is None",
+          "bcrypt.checkpw = counted",
+          "sent = email.message.Message()",
+          "sent['Authorization'] = 'Basic ' + base64.b64encode(sys.argv[3].encode()).decode()",
+          "asked = types.SimpleNamespace(headers=sent, client_address=('127.0.0.1', 1))",
+          "assert m.SharedLogin(sys.argv[2], 'xrntube', cookie=None).check(asked).code == 401",
           "print(n[0])"
         ].join("\n"),
         join(EXT_PATH, "server/xrntube-sync.py"),
@@ -948,14 +957,16 @@ try {
       ? ok("a device syncing with its known password clears nothing: the tenth wrong guess is checked, the eleventh turned away")
       : fail(`session login: ${synced}, then ${after} (want 200, then 401,429)`);
 
-    // A 429 is a login that wasn't checked, so holding it slowed no guess
-    // down: it only parked a thread for each request a flood sent.
+    // Held as a wrong one is, or the time would tell the two apart. The device
+    // syncing there goes on at once.
     const start = Date.now();
     const locked = await at(w, USER, "wrong11");
     const lockedMs = Date.now() - start;
-    locked === 429 && lockedMs < 1000
-      ? ok(`a locked-out address is answered at once (${lockedMs} ms), not held 2 s`)
-      : fail(`locked-out answer: ${locked} after ${lockedMs} ms`);
+    const known = await at(w, USER, PASS);
+    const knownMs = Date.now() - start - lockedMs;
+    locked === 429 && lockedMs >= 2000 && known === 200 && knownMs < 1000
+      ? ok(`a wrong login in a lockout is held like any (${lockedMs} ms), and the device syncing there goes on (${knownMs} ms)`)
+      : fail(`in a lockout: ${locked} after ${lockedMs} ms (want 429 after 2 s), the known password ${known} after ${knownMs} ms (want 200 at once)`);
 
     // Only a few wrong logins are held at a time: each is a thread on the
     // phone, and many connections each sending a bad password parked one
@@ -1011,10 +1022,35 @@ try {
 
     // Wrong ones count like wrong passwords.
     const wrong = await Promise.all(Array.from({ length: 10 }, () => bearer(made(["xrntube"]).token, "198.18.6.3").then((r) => r.status)));
-    const eleventh = await bearer(here.token, "198.18.6.3").then((r) => r.status);
-    wrong.every((s) => s === 401) && eleventh === 429
-      ? ok("ten wrong device tokens lock the address out like ten wrong passwords (429, the right token too)")
-      : fail(`wrong device tokens: ${wrong}, then the right one ${eleventh} (want ten 401s, then 429)`);
+    const eleventh = await bearer(made(["xrntube"]).token, "198.18.6.3").then((r) => r.status);
+    const right = await bearer(here.token, "198.18.6.3").then((r) => r.status);
+    wrong.every((s) => s === 401) && eleventh === 429 && right === 200
+      ? ok("ten wrong device tokens lock the address out like ten wrong passwords; a right one, which is no guess, goes on")
+      : fail(`wrong device tokens: ${wrong}, one more ${eleventh}, the right one ${right} (want ten 401s, 429, 200)`);
+
+    // A revoked token, or an old password, that an app goes on sending: every
+    // round counted as another wrong login, and locked out the whole house.
+    const again = [];
+    const revokedThere = made(["xrntube"]).token;
+    for (let i = 0; i < 3; i++) {
+      again.push(...(await Promise.all(Array.from({ length: 8 }, () => bearer(revokedThere, "198.18.6.6").then((r) => r.status)))));
+    }
+    const beside = await fetch(`${URL_}/state`, {
+      headers: { Authorization: "Basic " + Buffer.from(`${USER}:${PASS}`).toString("base64"), "X-Forwarded-For": "198.18.6.6" }
+    }).then((r) => r.status);
+    again.every((s) => s === 401) && beside === 200
+      ? ok("a revoked token sent twenty-four times counts once: a device beside it still signs in")
+      : fail(`the same wrong login again and again: ${again}, then a right one ${beside} (want 401s, then 200)`);
+
+    // A tokens file that can't be read says nothing about a token: a 401 would
+    // have the device drop a right one.
+    writeFileSync(join(dir, "device-tokens.json"), "{not json");
+    const unread = await bearer(here.token, "198.18.6.7").then((r) => r.status);
+    tokensFile(dir, here, other);
+    const readAgain = await bearer(here.token, "198.18.6.7").then((r) => r.status);
+    unread === 503 && readAgain === 200
+      ? ok("a token that can't be checked gets 503, not 401, and signs in once the file can be read")
+      : fail(`tokens file unreadable: ${unread}, then ${readAgain} (want 503, then 200)`);
 
     // Revoked: refused from the very next request, no restart.
     const seen = JSON.parse(readFileSync(join(dir, "device-seen", "xrntube.json"), "utf8"));
@@ -1081,7 +1117,7 @@ try {
   const basic = (u, pw) => ({ Authorization: "Basic " + Buffer.from(`${u}:${pw}`).toString("base64") });
   const state = (h) => fetch(`${URL_}/state`, { headers: h }).then((r) => r.status);
   const fwd = { "X-Forwarded-For": "203.0.113.7" };
-  const wrong = await Promise.all(Array.from({ length: 10 }, () => state({ ...basic(USER, "nope"), ...fwd })));
+  const wrong = await Promise.all(Array.from({ length: 10 }, (_, i) => state({ ...basic(USER, "nope" + i), ...fwd })));
   const lockedRight = await state({ ...basic(USER, PASS), ...fwd });
   const otherAddr = await state({ ...basic(USER, PASS), "X-Forwarded-For": "203.0.113.8" });
   wrong.every((s) => s === 401) && lockedRight === 429 && otherAddr === 200
@@ -1092,7 +1128,7 @@ try {
   // that runs each request in its own thread: thirty guesses sent at once all
   // got past a count of zero, and all thirty were checked.
   const burst = await Promise.all(
-    Array.from({ length: 30 }, () => state({ ...basic(SLOW_USER, "guess"), "X-Forwarded-For": "203.0.113.9" }))
+    Array.from({ length: 30 }, (_, i) => state({ ...basic(SLOW_USER, "guess" + i), "X-Forwarded-For": "203.0.113.9" }))
   );
   const checked = burst.filter((s) => s === 401).length;
   const turnedAway = burst.filter((s) => s === 429).length;
@@ -1115,6 +1151,50 @@ try {
   sixes.filter((s) => s === 401).length === 10 && sixes.filter((s) => s === 429).length === 1 && nextDoor === 401
     ? ok("an IPv6 guesser is counted as its /64, and the /64 next door isn't held")
     : fail(`eleven guesses from one IPv6 /64: ${sixes}; the /64 next door: ${nextDoor}`);
+
+  // ---- the login block ----
+  // Every xrn server carries it. An edit here would be lost at the next copy,
+  // or keep a fix from reaching this one.
+  const program = readFileSync(join(EXT_PATH, "server/xrntube-sync.py"), "utf8");
+  const [, blockHash, block] = /^# >>> xrn shared login, sha256 (\w+) >>>\n([^]*?)^# <<< xrn shared login <<<$/m.exec(program) || [];
+  block && createHash("sha256").update(block).digest("hex") === blockHash
+    ? ok("the login block is the shared one, unedited")
+    : fail("the login block of server/xrntube-sync.py was edited here. Every xrn server carries it: change shared/xrn_login.py in the home-server repo instead, and run its shared/login-sync");
+
+  // The server from before the block, on the same users and tokens: what
+  // signs in to one signs in to the other.
+  const BEFORE = "3ecbd73";
+  const old = spawnSync("git", ["-C", EXT_PATH, "show", `${BEFORE}:server/xrntube-sync.py`], { encoding: "utf8" });
+  if (old.status) console.log(`  (skipped: needs commit ${BEFORE}, which a shallow clone leaves out)`);
+  else {
+    writeFileSync(join(dir, "before.py"), old.stdout);
+    const port3 = PORT + 1200;
+    const before = spawn("python3", ["-B", join(dir, "before.py"), "--port", String(port3), "--data", join(dir, "data"), "--users", join(dir, "users")], {
+      stdio: ["ignore", "ignore", "ignore"]
+    });
+    try {
+      for (let i = 0; i < 50; i++) {
+        if (await fetch(`http://127.0.0.1:${port3}/health`).then((r) => r.ok, () => false)) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const secret = randomBytes(32).toString("base64url");
+      writeFileSync(
+        join(dir, "device-tokens.json"),
+        JSON.stringify({ tokens: [{ id: "0123abcd", user: USER, device: "phone", services: ["xrntube"], sha256: createHash("sha256").update(secret).digest("hex") }] })
+      );
+      const ways = [{ Authorization: `Bearer xrndev_0123abcd_${secret}` }, basic(USER, PASS), basic(USER, "never right")];
+      const got = await Promise.all(
+        [URL_, `http://127.0.0.1:${port3}/xrntube`].map((base) =>
+          Promise.all(ways.map((h) => fetch(`${base}/state`, { headers: { ...h, "X-Forwarded-For": "198.18.6.9" } }).then((r) => r.status)))
+        )
+      );
+      got.every((s) => s.join() === "200,200,401")
+        ? ok("a token and a password sign in here and on the server from before the login block alike")
+        : fail(`this server, then the one from before: ${JSON.stringify(got)} (want 200, 200, 401 from each)`);
+    } finally {
+      before.kill();
+    }
+  }
 
 } catch (e) {
   fail(e.stack || String(e));

@@ -28,12 +28,16 @@ matter whether the proxy in front strips it.
 
 - **Login**: HTTP Basic against an htpasswd file of bcrypt hashes — Radicale's
   file works as-is, so a home server's calendar password can be the sync
-  password. 2 s pause after a wrong password (at most eight held at a time;
+  password. A user's name is letters, digits, `.`, `_` and `-`, a letter or
+  digit first, as it names a folder. 2 s pause after a wrong password (at most eight held at a time;
   past that the lockout is what stops a guesser); a right one is cached for
-  10 minutes so a phone-class CPU doesn't run bcrypt on every sync. Ten wrong
-  passwords from one address (the last `X-Forwarded-For` hop, from a
-  loopback proxy) within 15 minutes get it a 429, answered at once, until
-  they age out, the right password included. A right password checked
+  10 minutes so a phone-class CPU doesn't run bcrypt on every sync. Ten
+  different wrong logins from one address (the last `X-Forwarded-For` hop,
+  from a loopback proxy) within 15 minutes get it a 429 until they age out;
+  the same one sent again counts once. A device already signed in there goes
+  on: a right device token, or a password that was right from that address in
+  the last 10 minutes. Any other is answered alike, right or wrong, and held
+  as a wrong one is. A right password checked
   against the users file clears that name's mistakes from that address and
   no one else's; a login already found right (a device syncing) clears
   nothing. A login being checked holds one of the address's ten places but
