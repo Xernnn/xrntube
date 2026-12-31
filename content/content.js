@@ -1490,6 +1490,10 @@
   }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;
+    if (addedUnseen) {
+      addedUnseen = false;
+      sweep(document.documentElement);
+    }
     wakeHeartbeat();
     scheduleExtrasScrub();
   });
@@ -3522,6 +3526,12 @@
   // ---------- batch DOM mutations to one pass per frame ----------
   const pending = new Set();
   let scheduled = false;
+  // A hidden tab has no frames, so what YouTube adds there waited in `pending`
+  // until the tab was looked at, and was kept alive by it long after YouTube
+  // had thrown it out: every page a background tab playing music had been
+  // through. Only that there was something is kept, and the page is swept once
+  // it is shown.
+  let addedUnseen = false;
   function scheduleFlush() {
     if (scheduled) return;
     scheduled = true;
@@ -3547,6 +3557,7 @@
   const CAPTIONS_SEL = ".ytp-caption-window-container";
   const observer = new MutationObserver((mutations) => {
     let activeShortChanged = false;
+    let added = false;
     for (const m of mutations) {
       if (m.type === "attributes") {
         if (m.attributeName === "is-active" && m.target.hasAttribute("is-active")) {
@@ -3558,11 +3569,14 @@
       // as a video plays, and nothing in them is ever ours to take out.
       if (m.addedNodes.length && m.target.closest && m.target.closest(CAPTIONS_SEL)) continue;
       for (const node of m.addedNodes) {
-        if (node.nodeType === 1) pending.add(node);
+        if (node.nodeType !== 1) continue;
+        added = true;
+        if (!document.hidden) pending.add(node);
       }
     }
-    if (pending.size) {
-      scheduleFlush();
+    if (added) {
+      if (document.hidden) addedUnseen = true;
+      else scheduleFlush();
       scheduleExtrasScrub();
       wakeHeartbeat();
     }
