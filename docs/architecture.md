@@ -702,7 +702,8 @@ the blocklist-driven removals in `processRenderer()` — and `scrubPosts()`,
 cheap because posts are rare — run in the hot per-mutation path
 (`scheduleFlush` / the `MutationObserver` callback via `sweep()`) —
 don't add a new document-wide scan there without routing it through the
-throttle.
+throttle. A hidden tab gets no frames, so nothing added there is kept for that
+path: the page is swept once, when the tab is shown (`addedUnseen`).
 
 **Comment columns** (`commentsTwoColumn`) are the one thing with observers
 of its own, and they watch one element, not the document.

@@ -12,6 +12,8 @@ import { chromium } from "playwright";
 //   - a tile already looked at is still taken when what it needed came late:
 //     its channel's name, a members-only badge, a link to a Short; and so is
 //     one YouTube fills with another video
+//   - a hidden tab keeps nothing alive that YouTube has thrown out, and is
+//     swept when it is shown
 //   - the stylesheet that hides blocked tiles before they are ever painted
 //     looks through a tile once, not once for each of a thousand links, and
 //     hides what it should
@@ -65,6 +67,17 @@ const stub = () => {
   window.tile = (id, { by = "@someone", tag = "yt-lockup-view-model" } = {}) =>
     `<${tag} id="${id}"><a href="/watch?v=${id.padEnd(11, "0")}"><div class="badge-shape">12:34</div></a><h3><a href="/watch?v=${id.padEnd(11, "0")}" id="video-title" title="Video ${id}">Video ${id}</a></h3>` +
     `<yt-content-metadata-view-model>${by ? `<a href="/${by}">${by}</a>` : ""}</yt-content-metadata-view-model></${tag}>`;
+  // A tab nobody looks at: no frames, until it is shown.
+  const realFrame = window.requestAnimationFrame.bind(window);
+  let hidden = false;
+  const frames = [];
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  window.requestAnimationFrame = (f) => (hidden ? frames.push(f) : realFrame(f));
+  window.hide = (yes) => {
+    hidden = yes;
+    document.dispatchEvent(new Event("visibilitychange"));
+    if (!yes) frames.splice(0).forEach(realFrame);
+  };
   window.add = (html) => document.getElementById("contents").insertAdjacentHTML("beforeend", html);
 };
 
@@ -150,6 +163,37 @@ try {
   before.every(Boolean) && JSON.stringify(after) === JSON.stringify({ byline: false, reused: false, members: false, membersold: false, short: false, stays: true, staysold: true })
     ? ok("tiles already looked at still go when their channel, a members-only badge or a link to a Short comes late, or another video takes their place")
     : fail("late arrivals: " + JSON.stringify({ before, after }));
+
+  // Forty pages of a list being played, one after the other, in a hidden tab.
+  await settled();
+  const cdp = await p.context().newCDPSession(p);
+  await cdp.send("Performance.enable");
+  const nodes = async () => {
+    await cdp.send("HeapProfiler.collectGarbage");
+    return (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "Nodes").value;
+  };
+  const inPage = () => p.evaluate(() => document.querySelectorAll("*").length);
+  await p.evaluate(() => {
+    document.getElementById("contents").textContent = "";
+    hide(true);
+  });
+  const [keptBefore, sizeBefore] = [await nodes(), await inPage()];
+  await p.evaluate(async () => {
+    for (let song = 0; song < 40; song++) {
+      document.getElementById("contents").textContent = "";
+      add(Array.from({ length: 50 }, (_, i) => tile(`s${song}x${i}`)).join("") + tile("hiddenbad" + song, { by: "@badchan" }));
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  });
+  await p.waitForTimeout(900);
+  const kept = (await nodes()) - keptBefore;
+  const onPage = (await inPage()) - sizeBefore;
+  kept < onPage * 4
+    ? ok(`a hidden tab that went through forty pages keeps ${kept} nodes, with ${onPage} elements on the last`)
+    : fail(`a hidden tab that went through forty pages keeps ${kept} nodes alive, with ${onPage} elements on the last`);
+  await p.evaluate(() => hide(false));
+  await p.waitForTimeout(300);
+  !(await there("hiddenbad39")) && (await there("s39x0")) ? ok("...and is swept when it is shown") : fail("a tab shown again still has a blocked channel's tile, or lost another");
 
   // Read as the tiles go in, before the script has had a turn at them.
   const css = await p.evaluate(() => {
